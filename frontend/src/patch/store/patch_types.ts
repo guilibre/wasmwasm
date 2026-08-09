@@ -38,6 +38,39 @@ export type PatchView = 'instrument' | 'global';
 
 export type ScoreParamBindings = Record<string, string>;
 
+export interface SerializedNode {
+    id: string;
+    type?: string;
+    data: Record<string, unknown>;
+}
+
+export type SerializedEdge = Pick<
+    Edge,
+    'id' | 'type' | 'source' | 'sourceHandle' | 'target' | 'targetHandle'
+>;
+
+export interface SerializedOrchestra {
+    bpm?: number;
+    active_id?: string | null;
+    instruments: { id: string; nodes: SerializedNode[]; edges: SerializedEdge[] }[];
+    global_nodes: SerializedNode[];
+    global_edges?: SerializedEdge[];
+}
+
+export interface PatchExportData {
+    orchestra: SerializedOrchestra;
+    score_source?: string;
+    score_param_bindings?: ScoreParamBindings;
+    global_callback_source?: string;
+}
+
+export interface PatchLink {
+    id: number;
+    title: string;
+    owner: string;
+    is_public: boolean;
+}
+
 export interface PatchState {
     orchestra: OrchestraState;
     selected_id: string | null;
@@ -46,6 +79,8 @@ export interface PatchState {
     score_param_bindings: ScoreParamBindings;
     global_callback_source: string;
     load_serial: number;
+    link: PatchLink | null;
+    baseline: string;
 }
 
 export type PatchAction =
@@ -72,13 +107,9 @@ export type PatchAction =
     | { type: 'remove_instrument'; id: string }
     | { type: 'rename_instrument'; id: string; name: string }
     | { type: 'set_active_instrument'; id: string }
-    | {
-          type: 'load';
-          orchestra: OrchestraState;
-          score_source?: string;
-          score_param_bindings?: ScoreParamBindings;
-          global_callback_source?: string;
-      }
+    | { type: 'load'; data: PatchExportData; link: PatchLink | null; is_saved: boolean }
+    | { type: 'mark_saved'; load_serial: number; link: PatchLink; baseline: string }
+    | { type: 'sync_link'; id: number; link: PatchLink | null }
     | { type: 'apply_layout'; instrument_id: string; nodes: Node[] }
     | { type: 'apply_global_layout'; nodes: Node[] }
     | { type: 'undo' }

@@ -1,25 +1,18 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { Node, NodeChange, EdgeChange, Connection } from '@xyflow/react';
 import { scan_arity, scan_params } from './code_scanning';
 import { elk_layout } from './elk_auto_layout';
 import { reducer, load_initial } from './patch_reducer';
-import type { BlockData, PatchView, OrchestraState, ScoreParamBindings } from './patch_types';
+import { fingerprint, is_valid_patch_export, to_export_data } from './patch_content';
+import type {
+    BlockData,
+    PatchExportData,
+    PatchLink,
+    PatchView,
+    ScoreParamBindings,
+} from './patch_types';
 import { get_default_code } from './templates';
 import { useT } from '../../i18n/lang_context';
-
-function is_valid_patch_json(value: unknown): value is {
-    orchestra: OrchestraState;
-    score_source?: string;
-    score_param_bindings?: ScoreParamBindings;
-    global_callback_source?: string;
-} {
-    if (typeof value !== 'object' || value === null) return false;
-    const orchestra = (value as { orchestra?: unknown }).orchestra;
-    if (typeof orchestra !== 'object' || orchestra === null) return false;
-    const instruments = (orchestra as { instruments?: unknown }).instruments;
-    const global_nodes = (orchestra as { global_nodes?: unknown }).global_nodes;
-    return Array.isArray(instruments) && Array.isArray(global_nodes);
-}
 
 export function usePatchStore() {
     const t = useT();
@@ -58,7 +51,7 @@ export function usePatchStore() {
             dispatch({ type: 'apply_layout', instrument_id: id, nodes: laid_out });
             set_layout_serial((s) => s + 1);
         });
-    }, [state.orchestra.active_id, view]);
+    }, [state.orchestra.active_id, view, state.load_serial]);
 
     const global_nodes_ref = useRef(state.orchestra.global_nodes);
     const global_edges_ref = useRef(state.orchestra.global_edges);
@@ -75,7 +68,7 @@ export function usePatchStore() {
             dispatch({ type: 'apply_global_layout', nodes: laid_out });
             set_layout_serial((s) => s + 1);
         });
-    }, [view]);
+    }, [view, state.load_serial]);
 
     const selected_node = nodes.find((n) => n.id === state.selected_id) ?? null;
 
@@ -226,24 +219,12 @@ export function usePatchStore() {
             reader.onload = (e) => {
                 try {
                     const parsed = JSON.parse(e.target!.result as string);
-                    if (!is_valid_patch_json(parsed)) {
+                    if (!is_valid_patch_export(parsed)) {
                         set_import_error(t('invalid_patch_file'));
                         return;
                     }
-                    const {
-                        orchestra,
-                        score_source,
-                        score_param_bindings,
-                        global_callback_source,
-                    } = parsed;
                     set_import_error(null);
-                    dispatch({
-                        type: 'load',
-                        orchestra,
-                        score_source,
-                        score_param_bindings,
-                        global_callback_source,
-                    });
+                    dispatch({ type: 'load', data: parsed, link: null, is_saved: false });
                 } catch (_e) {
                     console.error(_e);
                     set_import_error(t('cannot_read_patch_file'));
@@ -255,9 +236,32 @@ export function usePatchStore() {
     );
 
     const load_patch = useCallback(
-        (orchestra: OrchestraState) => dispatch({ type: 'load', orchestra }),
+        (data: PatchExportData, link: PatchLink, is_saved: boolean) =>
+            dispatch({ type: 'load', data, link, is_saved }),
         [],
     );
+    const mark_saved = useCallback(
+        (load_serial: number, link: PatchLink, baseline: string) =>
+            dispatch({ type: 'mark_saved', load_serial, link, baseline }),
+        [],
+    );
+    const sync_link = useCallback(
+        (id: number, link: PatchLink | null) => dispatch({ type: 'sync_link', id, link }),
+        [],
+    );
+
+    const { orchestra, score_source, score_param_bindings, global_callback_source } = state;
+    const export_data = useMemo(
+        () =>
+            to_export_data({
+                orchestra,
+                score_source,
+                score_param_bindings,
+                global_callback_source,
+            }),
+        [orchestra, score_source, score_param_bindings, global_callback_source],
+    );
+    const content_fingerprint = useMemo(() => fingerprint(export_data), [export_data]);
 
     return {
         orchestra: state.orchestra,
@@ -294,6 +298,12 @@ export function usePatchStore() {
         import_patch,
         import_error,
         load_patch,
+        mark_saved,
+        sync_link,
+        link: state.link,
+        export_data,
+        content_fingerprint,
+        is_dirty: content_fingerprint !== state.baseline,
         load_serial: state.load_serial,
         layout_serial,
         storage_error: history.storage_error,

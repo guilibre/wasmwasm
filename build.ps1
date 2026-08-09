@@ -24,6 +24,15 @@ try {
         cmake --build build
     }
 
+    Set-Location -Path "..\backend"
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    if ($Jobs -gt 0) {
+        cmake --build build -- "-j$Jobs"
+    }
+    else {
+        cmake --build build
+    }
+
     Set-Location -Path "..\frontend"
     Copy-Item "..\patch_compiler\build\math\math.wasm" "public\"
 

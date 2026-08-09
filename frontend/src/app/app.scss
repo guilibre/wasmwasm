@@ -52,6 +52,22 @@ body,
         margin-left: 0.5rem;
     }
 
+    &__patch-title {
+        max-width: 16rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.8rem;
+    }
+
+    &__account {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin-left: auto;
+        font-size: 0.8rem;
+    }
+
     &__workspace {
         flex: 1;
         min-height: 0;

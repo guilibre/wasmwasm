@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import WasmWasm from '../audio/compiler';
 import WWEditor, { type WWEditorHandle } from './editors/ww_editor';
@@ -11,6 +11,16 @@ import { useAudioEngine } from './hooks/use_audio_engine';
 import { StatusBar } from './status_bar';
 import { useBlockModal } from './hooks/use_block_modal';
 import { useUndoRedoShortcuts } from './hooks/use_undo_redo_shortcuts';
+import { useSaveShortcut } from './hooks/use_save_shortcut';
+import { logout, verify_session } from '../api/auth';
+import { remote_error_key } from '../api/error_key';
+import { AuthModal } from '../auth/auth_modal';
+import { useCurrentUser } from '../auth/use_auth';
+import { PatchesPanel } from '../patch/remote/patches_panel';
+import { SaveDialog } from '../patch/remote/save_dialog';
+import { useShareLink } from '../patch/remote/share_link';
+import { useRemotePatches } from '../patch/remote/use_remote_patches';
+import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/lang_context';
 import { LanguageToggle } from '../i18n/language_toggle';
 import { ErrorMessage } from './error_message';
@@ -56,6 +66,26 @@ export default function App() {
 
     useUndoRedoShortcuts(undo, redo);
 
+    const user = useCurrentUser();
+    const remote = useRemotePatches(store, user);
+    const [dialog, set_dialog] = useState<'auth' | 'save' | 'patches' | null>(null);
+    const [share_error, set_share_error] = useState<StringKey | null>(null);
+    const close_dialog = useCallback(() => set_dialog(null), []);
+    const open_save = useCallback(() => set_dialog('save'), []);
+
+    useSaveShortcut(open_save);
+    useShareLink(
+        (id) => {
+            set_share_error(null);
+            return remote.open_public(id);
+        },
+        (e) => set_share_error(remote_error_key(e)),
+    );
+
+    useEffect(() => {
+        void verify_session();
+    }, []);
+
     const { analysers, is_playing, cpu_load, play, stop } = useAudioEngine(
         orchestra,
         score_source,
@@ -100,7 +130,18 @@ export default function App() {
                         e.target.value = '';
                     }}
                 />
-                {(error || import_error || storage_error) && (
+                <button onClick={open_save}>{t('save')}</button>
+                <button onClick={() => set_dialog('patches')}>{t('patches')}</button>
+                {store.link && (
+                    <span
+                        className="app__patch-title"
+                        title={store.is_dirty ? t('unsaved_changes') : undefined}
+                    >
+                        {store.link.title}
+                        {store.is_dirty && ' *'}
+                    </span>
+                )}
+                {(error || import_error || storage_error || share_error) && (
                     <span className="app__error">
                         {error ? (
                             <ErrorMessage
@@ -109,10 +150,22 @@ export default function App() {
                                 col={error.col}
                             />
                         ) : (
-                            import_error || (storage_error && t(storage_error))
+                            import_error ||
+                            (storage_error && t(storage_error)) ||
+                            (share_error && t(share_error))
                         )}
                     </span>
                 )}
+                <div className="app__account">
+                    {user ? (
+                        <>
+                            <span>{user.username}</span>
+                            <button onClick={logout}>{t('auth_logout')}</button>
+                        </>
+                    ) : (
+                        <button onClick={() => set_dialog('auth')}>{t('auth_login')}</button>
+                    )}
+                </div>
             </div>
 
             <div className="app__workspace">
@@ -148,6 +201,13 @@ export default function App() {
                     <Sidebar analyser_l={analysers?.l ?? null} analyser_r={analysers?.r ?? null} />
                 </div>
             </div>
+
+            {dialog === 'patches' && (
+                <PatchesPanel user={user} remote={remote} on_close={close_dialog} />
+            )}
+            {dialog === 'save' && user && <SaveDialog remote={remote} on_close={close_dialog} />}
+            {dialog === 'save' && !user && <AuthModal on_close={close_dialog} />}
+            {dialog === 'auth' && <AuthModal on_close={close_dialog} on_success={close_dialog} />}
 
             {selected_block && (
                 <div className="app__modal" style={{ left: modal_pos.x, top: modal_pos.y }}>

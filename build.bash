@@ -20,6 +20,14 @@ else
     cmake --build build
 fi
 
+cd ../backend
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+if [ "$JOBS" -gt 0 ]; then
+    cmake --build build -- -j$JOBS
+else
+    cmake --build build
+fi
+
 cd ../frontend
 
 cp ../patch_compiler/build/math/math.wasm public/

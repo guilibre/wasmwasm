@@ -6,6 +6,7 @@
 #include "parser/tokenizer.hpp"
 #include "resolve/resolver.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <set>
@@ -86,8 +87,8 @@ auto is_contextual_keyword(const std::vector<Token> &tokens, size_t index)
            after == TokenKind::Minus;
 }
 
-auto token_class(const std::vector<Token> &tokens, size_t index)
-    -> const char * {
+auto token_class(const std::vector<Token> &tokens, size_t index) -> const
+    char * {
     const auto &tok = tokens[index];
     switch (tok.kind) {
     case TokenKind::Number:
@@ -217,10 +218,11 @@ auto lsp_tokens(const std::string &src) -> std::string {
         const auto &tok = tokens[i];
         const auto quotes = tok.kind == TokenKind::String ? 2 : 0;
         if (json.size() > 1) json += ',';
-        json += R"({"line":)" + std::to_string(tok.line - 1) + R"(,"col":)" +
-                std::to_string(tok.column - 1) + R"(,"len":)" +
-                std::to_string(tok.lexeme.size() + quotes) + R"(,"type":")" +
-                type + R"("})";
+        json +=
+            R"({"line":)" + std::to_string(tok.line - 1) + R"(,"col":)" +
+            std::to_string(tok.column - 1) + R"(,"len":)" +
+            std::to_string(tok.lexeme.size() + static_cast<size_t>(quotes)) +
+            R"(,"type":")" + type + R"("})";
     }
     return json + ']';
 }
@@ -301,23 +303,21 @@ auto lsp_completions(const std::string &src, size_t line, size_t col)
                              : decl.kind == VarDecl::Kind::BlockDef
                                  ? "event"
                                  : "composition";
-        emit(decl.name, detail,
-             decl.params.empty() ? "variable" : "function");
+        emit(decl.name, detail, decl.params.empty() ? "variable" : "function");
     }
-    for (const auto *keyword : {"play", "if", "then", "else", "end", "emit",
-                                "null", "true", "false"})
+    for (const auto *keyword :
+         {"play", "if", "then", "else", "end", "emit", "null", "true", "false"})
         emit(keyword, "", "keyword");
     if (before == TokenKind::Semicolon && open.empty())
         for (const auto *keyword : {"tempo", "seed"})
             emit(keyword, "", "keyword");
-    for (const auto *scale : {"chromatic", "major", "minor", "harmonic_minor",
-                              "melodic_minor"})
+    for (const auto *scale :
+         {"chromatic", "major", "minor", "harmonic_minor", "melodic_minor"})
         emit(scale, "scale", "variable");
     return json + ']';
 }
 
-auto lsp_hover(const std::string &src, size_t line, size_t col)
-    -> std::string {
+auto lsp_hover(const std::string &src, size_t line, size_t col) -> std::string {
     const auto tokens = read_tokens(src);
     std::optional<size_t> found;
     for (size_t i = 0; i < tokens.size(); ++i) {
@@ -350,8 +350,8 @@ auto lsp_hover(const std::string &src, size_t line, size_t col)
         Parser parser{Tokenizer(src)};
         const auto program = parser.parse();
         const auto *decl = enclosing_decl(program, tok.line, tok.column);
-        if (decl != nullptr && std::ranges::find(decl->params, tok.lexeme) !=
-                                   decl->params.end())
+        if (decl != nullptr &&
+            std::ranges::find(decl->params, tok.lexeme) != decl->params.end())
             return reply(tok.lexeme + ": parameter of " + decl->name);
         const auto text = describe_declaration(program, tok.lexeme);
         return text ? reply(*text) : "null";

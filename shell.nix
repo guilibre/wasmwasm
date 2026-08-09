@@ -19,17 +19,26 @@ pkgs.mkShell {
   name = "wasmwasm";
 
   packages = with pkgs; [
+    asio
     badness
-    ccache
     clang-tools
     cmake
     direnv
+    docker-client
     emscripten
     nodejs_24
     npm-check-updates
+    openssl
     patchelf
+    python3
+    pkg-config
     texlive
+    zlib
   ];
+
+  buildInputs = with pkgs; [ libaio ];
+
+  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libaio ];
 
   shellHook = ''
     export CMAKE_POLICY_VERSION_MINIMUM=3.5

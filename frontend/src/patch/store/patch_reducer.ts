@@ -16,9 +16,12 @@ import type {
     InstrumentState,
     ScoreParamBindings,
     BlockData,
+    PatchLink,
+    SerializedOrchestra,
 } from './patch_types';
 import type { StringKey } from '../../i18n/strings';
 import { get_default_code } from './templates';
+import { fingerprint, to_export_data } from './patch_content';
 
 const DEFAULT_EXAMPLE_INSTRUMENT_ID = 'Lead';
 
@@ -55,7 +58,6 @@ const NO_HISTORY = new Set<PatchAction['type']>([
     'set_active_instrument',
     'apply_layout',
     'apply_global_layout',
-    'load',
     'undo',
     'redo',
 ]);
@@ -71,8 +73,17 @@ const DEFAULT_ORCHESTRA: OrchestraState = {
     global_edges: [],
 };
 
-function normalize_orchestra(orchestra: Partial<OrchestraState>): OrchestraState {
-    const instruments = (orchestra.instruments ?? []).map((i: Partial<InstrumentState>) => {
+const EMPTY_BASELINE = fingerprint(
+    to_export_data({
+        orchestra: DEFAULT_ORCHESTRA,
+        score_source: '',
+        score_param_bindings: {},
+        global_callback_source: '',
+    }),
+);
+
+function normalize_orchestra(orchestra: Partial<SerializedOrchestra>): OrchestraState {
+    const instruments = (orchestra.instruments ?? []).map((i) => {
         const nodes = (i.nodes ?? default_nodes()).map((n) => ({ ...n, position: { x: 0, y: 0 } }));
         const has_instrument_in = nodes.some((n) => n.type === 'instrument_in');
         return {
@@ -121,8 +132,14 @@ function load_initial_patch(): PatchState {
     try {
         const saved = localStorage.getItem(STORAGE_KEY);
         if (saved) {
-            const { orchestra, score_source, score_param_bindings, global_callback_source } =
-                JSON.parse(saved);
+            const {
+                orchestra,
+                score_source,
+                score_param_bindings,
+                global_callback_source,
+                link,
+                baseline,
+            } = JSON.parse(saved);
             if (orchestra) {
                 return {
                     orchestra: normalize_orchestra(orchestra),
@@ -132,6 +149,8 @@ function load_initial_patch(): PatchState {
                     score_param_bindings: normalize_score_param_bindings(score_param_bindings),
                     global_callback_source: (global_callback_source as string | undefined) ?? '',
                     load_serial: 0,
+                    link: (link as PatchLink | null | undefined) ?? null,
+                    baseline: (baseline as string | undefined) ?? EMPTY_BASELINE,
                 };
             }
         }
@@ -146,6 +165,8 @@ function load_initial_patch(): PatchState {
         score_param_bindings: {},
         global_callback_source: '',
         load_serial: 0,
+        link: null,
+        baseline: EMPTY_BASELINE,
     };
 }
 
@@ -566,19 +587,24 @@ function patch_reducer(state: PatchState, action: PatchAction): PatchState {
                 selected_id: null,
                 orchestra: { ...state.orchestra, active_id: action.id },
             };
-        case 'load':
-            return {
-                orchestra: normalize_orchestra(action.orchestra),
+        case 'load': {
+            const loaded: PatchState = {
+                orchestra: normalize_orchestra(action.data.orchestra),
                 selected_id: null,
                 view: 'instrument',
-                score_source: action.score_source ?? state.score_source,
-                score_param_bindings: action.score_param_bindings
-                    ? normalize_score_param_bindings(action.score_param_bindings)
+                score_source: action.data.score_source ?? state.score_source,
+                score_param_bindings: action.data.score_param_bindings
+                    ? normalize_score_param_bindings(action.data.score_param_bindings)
                     : state.score_param_bindings,
                 global_callback_source:
-                    action.global_callback_source ?? state.global_callback_source,
+                    action.data.global_callback_source ?? state.global_callback_source,
                 load_serial: state.load_serial + 1,
+                link: action.link,
+                baseline: EMPTY_BASELINE,
             };
+            if (!action.is_saved) return loaded;
+            return { ...loaded, baseline: fingerprint(to_export_data(loaded)) };
+        }
         case 'apply_layout':
             return {
                 ...state,
@@ -599,51 +625,14 @@ function patch_reducer(state: PatchState, action: PatchAction): PatchState {
     }
 }
 
-function serialize_orchestra(orchestra: OrchestraState) {
-    return {
-        bpm: orchestra.bpm,
-        active_id: orchestra.active_id,
-        instruments: orchestra.instruments.map((i) => ({
-            id: i.id,
-            nodes: i.nodes.map((n) => ({
-                id: n.id,
-                type: n.type,
-                data: n.data,
-            })),
-            edges: i.edges.map((e) => ({
-                id: e.id,
-                type: e.type,
-                source: e.source,
-                sourceHandle: e.sourceHandle,
-                target: e.target,
-                targetHandle: e.targetHandle,
-            })),
-        })),
-        global_nodes: orchestra.global_nodes.map((n) => ({
-            id: n.id,
-            type: n.type,
-            data: n.data,
-        })),
-        global_edges: orchestra.global_edges.map((e) => ({
-            id: e.id,
-            type: e.type,
-            source: e.source,
-            sourceHandle: e.sourceHandle,
-            target: e.target,
-            targetHandle: e.targetHandle,
-        })),
-    };
-}
-
 function save(state: PatchState): StringKey | null {
     try {
         localStorage.setItem(
             STORAGE_KEY,
             JSON.stringify({
-                orchestra: serialize_orchestra(state.orchestra),
-                score_source: state.score_source,
-                score_param_bindings: state.score_param_bindings,
-                global_callback_source: state.global_callback_source,
+                ...to_export_data(state),
+                link: state.link,
+                baseline: state.baseline,
             }),
         );
         return null;
@@ -653,7 +642,43 @@ function save(state: PatchState): StringKey | null {
     }
 }
 
+function is_passive_change(action: PatchAction): boolean {
+    switch (action.type) {
+        case 'nodes_change':
+        case 'global_nodes_change':
+            return action.changes.every((c) => c.type === 'select' || c.type === 'dimensions');
+        case 'edges_change':
+        case 'global_edges_change':
+            return action.changes.every((c) => c.type === 'select');
+        default:
+            return false;
+    }
+}
+
+function map_history(history: HistoryState, fn: (state: PatchState) => PatchState): HistoryState {
+    const present = fn(history.present);
+    return {
+        past: history.past.map(fn),
+        present,
+        future: history.future.map(fn),
+        storage_error: save(present),
+    };
+}
+
 export function reducer(history: HistoryState, action: PatchAction): HistoryState {
+    if (action.type === 'mark_saved') {
+        const { load_serial, link, baseline } = action;
+        return map_history(history, (state) =>
+            state.load_serial === load_serial ? { ...state, link, baseline } : state,
+        );
+    }
+    if (action.type === 'sync_link') {
+        const { id, link } = action;
+        return map_history(history, (state) => {
+            if (state.link?.id !== id) return state;
+            return link ? { ...state, link } : { ...state, link, baseline: EMPTY_BASELINE };
+        });
+    }
     if (action.type === 'undo') {
         if (history.past.length === 0) return history;
         const prev = history.past[history.past.length - 1];
@@ -682,11 +707,7 @@ export function reducer(history: HistoryState, action: PatchAction): HistoryStat
 
     const storage_error = save(next_present);
 
-    const only_selection =
-        (action.type === 'nodes_change' && action.changes.every((c) => c.type === 'select')) ||
-        (action.type === 'edges_change' && action.changes.every((c) => c.type === 'select'));
-
-    if (NO_HISTORY.has(action.type) || only_selection) {
+    if (NO_HISTORY.has(action.type) || is_passive_change(action)) {
         return { ...history, present: next_present, storage_error };
     }
     return {

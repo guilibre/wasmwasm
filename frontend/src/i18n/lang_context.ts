@@ -35,6 +35,18 @@ export function useLang(): LangContextValue {
     return ctx;
 }
 
+export function useFormatDate(): (iso: string) => string {
+    const { lang } = useLang();
+    return useCallback(
+        (iso: string) =>
+            new Date(iso).toLocaleString(lang === 'pt' ? 'pt-BR' : 'en', {
+                dateStyle: 'short',
+                timeStyle: 'short',
+            }),
+        [lang],
+    );
+}
+
 export function useT(): (key: StringKey) => string {
     const { lang } = useLang();
     return useCallback((key: StringKey) => STRINGS[key][lang], [lang]);

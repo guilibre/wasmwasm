@@ -1,0 +1,6 @@
+{$DOMAIN} {
+    request_body {
+        max_size 4MB
+    }
+    reverse_proxy backwasm:8080
+}
