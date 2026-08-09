@@ -6,6 +6,7 @@
 #include "parser/tokenizer.hpp"
 #include "resolve/resolver.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <set>
