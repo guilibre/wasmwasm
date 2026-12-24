@@ -82,15 +82,31 @@ function is_absorbing_marker(node: GraphNode): boolean {
     return is_loop_marker(node) || node.kind === 'skip';
 }
 
+function is_scope_push(node: GraphNode): boolean {
+    return (
+        node.kind === 'transform_push' &&
+        !node.transforms?.length &&
+        node.listenChannel === undefined &&
+        node.tempo === undefined
+    );
+}
+
 function is_transparent_link(node: GraphNode): boolean {
     return (
-        (node.kind === 'legato' || node.kind === 'passthrough' || node.kind === 'transform_pop') &&
+        (node.kind === 'legato' ||
+            node.kind === 'passthrough' ||
+            node.kind === 'merge' ||
+            node.kind === 'transform_pop' ||
+            is_scope_push(node)) &&
         node.next.length === 1
     );
 }
 
 function is_dead_end_passthrough(node: GraphNode): boolean {
-    return node.kind === 'passthrough' && node.next.length === 0;
+    return (
+        (node.kind === 'passthrough' || node.kind === 'merge' || node.kind === 'transform_pop') &&
+        node.next.length === 0
+    );
 }
 
 function resolve_visual_target(

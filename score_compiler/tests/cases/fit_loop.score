@@ -1,0 +1,2 @@
+clock = C clock;
+play clock |> fit 4;

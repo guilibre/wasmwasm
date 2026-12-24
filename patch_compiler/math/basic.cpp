@@ -124,10 +124,14 @@ auto wasmwasm_clip(double x) -> double {
 }
 
 auto wasmwasm_exp(double x) -> double {
-    const auto I =
-        static_cast<long long>((static_cast<double>(6497320848556798LL) * x) +
-                               static_cast<double>(4607182418800017408LL));
-    return std::bit_cast<double>(I);
+    const auto c = std::min(std::max(x, -708.0), 709.0);
+    const auto n = std::floor((c * std::numbers::log2e) + 0.5);
+    const auto r = c - (n * std::numbers::ln2);
+    const auto p4 = (1.0 / 24.0) + (r * (1.0 / 120.0));
+    const auto p3 = (1.0 / 6.0) + (r * p4);
+    const auto p2 = 0.5 + (r * p3);
+    const auto p = 1.0 + (r * (1.0 + (r * p2)));
+    return p * std::bit_cast<double>((static_cast<long long>(n) + 1023) << 52);
 }
 
 namespace {

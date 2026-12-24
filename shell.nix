@@ -5,10 +5,21 @@
   }) { },
 }:
 
+let
+  texlive = pkgs.texlive.combine {
+    inherit (pkgs.texlive)
+      scheme-medium
+      latexmk
+      enumitem
+      stmaryrd
+      ;
+  };
+in
 pkgs.mkShell {
   name = "wasmwasm";
 
   packages = with pkgs; [
+    badness
     ccache
     clang-tools
     cmake
@@ -17,6 +28,7 @@ pkgs.mkShell {
     nodejs_24
     npm-check-updates
     patchelf
+    texlive
   ];
 
   shellHook = ''

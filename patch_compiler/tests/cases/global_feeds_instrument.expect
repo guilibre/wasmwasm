@@ -1,2 +1,3 @@
 NOT_CONTAINS: unreachable
-ORDER: call $block_mix_adc$main$body :: gran$main$instance_loop
+# block_mix_adc is inlined, so its position is given by the only ADC reads
+ORDER: f64.promote_f32 :: gran$main$instance_loop

@@ -1,0 +1,2 @@
+motif(x; d) = x!d;
+play motif(C);

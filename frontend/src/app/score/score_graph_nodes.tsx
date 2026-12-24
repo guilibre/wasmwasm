@@ -12,7 +12,8 @@ const KIND_LABEL: Record<GraphNode['kind'], string> = {
     passthrough: 'passthrough',
     transform_push: 'push',
     transform_pop: 'pop',
-    branch: 'choose',
+    branch: 'if',
+    merge: 'end',
     signal_emit: 'emit',
     reverse: 'reverse',
     legato: 'legato',
@@ -75,7 +76,7 @@ export function ScoreGraphNode({ data }: NodeProps) {
             <Handle type="source" position={Position.Left} id="left" />
             <Handle type="target" position={Position.Left} id="left" />
             <div className="score-graph-node__kind">
-                {KIND_LABEL[node.kind]}
+                {node.rest ? 'rest' : KIND_LABEL[node.kind]}
                 {nodes.length > 1 && ` ×${nodes.length}`}
             </div>
             {(node.kind === 'state' || node.kind === 'fork') &&
@@ -95,6 +96,9 @@ export function ScoreGraphNode({ data }: NodeProps) {
             )}
             {node.kind === 'transform_push' && node.listenChannel && (
                 <div className="score-graph-node__expr">listen "{node.listenChannel}"</div>
+            )}
+            {node.kind === 'transform_push' && node.tempo !== undefined && (
+                <div className="score-graph-node__expr">tempo {wire_to_number(node.tempo)}</div>
             )}
             {node.kind === 'join' && node.joinArity !== undefined && (
                 <div className="score-graph-node__arity">arity: {node.joinArity}</div>

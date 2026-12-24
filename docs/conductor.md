@@ -21,20 +21,21 @@ gt lte gte and or`, matching the score language's
 
 A graph node has a `kind`:
 
-| kind             | meaning                                                                                                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`          | a single instrument event (`params`, optional `instrument`)                                                                                                                    |
-| `fork`           | spawns one token per outgoing branch                                                                                                                                           |
-| `join`           | waits for `joinArity` incoming tokens before continuing                                                                                                                        |
-| `passthrough`    | plumbing node (self-reference loops), no-op at runtime                                                                                                                         |
-| `transform_push` | pushes a parameter transform onto the token's stack - compiled from [`@{...}`](score-language.md#atomic-join---), or (with `listenChannel` instead of `transforms`) from [`listen`](score-language.md#listen) |
-| `transform_pop`  | pops the most recent transform                                                                                                                                                 |
-| `branch`         | evaluates `cond` (an `ExprNode`) against the token's current params, then follows `next[0]` if true or `next[1]` if false - compiled from [`choose`](score-language.md#choose) |
-| `signal_emit`    | writes `params`/`instrument` to the global `signalId` mailbox, then continues - compiled from [`emit`](score-language.md#emit)                                                 |
-| `reverse`        | walks the subgraph rooted at `reverseBodyEntryId`/`reverseBodyExitId` backward - compiled from [`reverse`](score-language.md#reverse)                                          |
-| `legato`         | marks the token so the next `state` it reaches reuses/sustains a voice, carrying `legatoId` - compiled from [`~`](score-language.md#legato---)                                |
-| `skip`           | adds `skipCount` to the token's remaining skip counter - compiled from [`skip`](score-language.md#skip)                                                                        |
-| `repeat`         | walks the subgraph rooted at `repeatBodyEntryId`/`repeatBodyExitId` `repeatCount` times in sequence, looping back to the entry each time the exit is reached - compiled from [`repeat`](score-language.md#repeat) |
+| kind             | meaning                                                                                                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`          | a single instrument event (`params`, optional `instrument`). With `rest: true`, it only takes time                                                                                                                                                                       |
+| `fork`           | spawns one token per outgoing branch                                                                                                                                                                                                                                     |
+| `join`           | waits for `joinArity` incoming tokens before continuing                                                                                                                                                                                                                  |
+| `passthrough`    | plumbing node (self-reference loops), no-op at runtime                                                                                                                                                                                                                   |
+| `transform_push` | pushes a parameter transform onto the token's stack - compiled from [`@{...}`](score-language.md#atomic-join---), or (with `listenChannel` instead of `transforms`) from [`listen`](score-language.md#listen), or (with `tempo`) from [`tempo`](score-language.md#tempo) |
+| `transform_pop`  | pops its own transform and any that a loop left above it                                                                                                                                                                                                                 |
+| `branch`         | evaluates `cond` (an `ExprNode`) against the token's current params, then follows `next[0]` if true or `next[1]` if false - compiled from [`if`](score-language.md#if)                                                                                                   |
+| `merge`          | closes a `branch`. No-op forward; backward, evaluates `cond` and continues from `mergeThenExitId` or `mergeElseExitId`                                                                                                                                                   |
+| `signal_emit`    | writes `params`/`instrument` to the global `signalId` mailbox, then continues - compiled from [`emit`](score-language.md#emit)                                                                                                                                           |
+| `reverse`        | walks the subgraph rooted at `reverseBodyEntryId`/`reverseBodyExitId` backward - compiled from [`reverse`](score-language.md#reverse)                                                                                                                                    |
+| `legato`         | marks the token so the next `state` it reaches reuses/sustains a voice, carrying `legatoId` - compiled from [`~`](score-language.md#legato---)                                                                                                                           |
+| `skip`           | adds `skipCount` to the token's remaining skip counter - compiled from [`skip`](score-language.md#skip)                                                                                                                                                                  |
+| `repeat`         | walks the subgraph rooted at `repeatBodyEntryId`/`repeatBodyExitId` `repeatCount` times in sequence, looping back to the entry each time the exit is reached - compiled from [`repeat`](score-language.md#repeat)                                                        |
 
 `reverse`, `skip`, and `repeat` are the only pipe operators resolved at
 playback time rather than compile time - see [Reverse](#reverse) below. None
@@ -49,6 +50,8 @@ entered - only once the counter reaches zero does the next `state` play
 normally. Forking while the counter is nonzero copies it onto every child
 token, so each branch counts down independently from the fork point.
 
+`ScoreGraph.tempo` and `ScoreGraph.seed` are present when the score sets them.
+
 `ScoreGraph.entries` lists one node-id list per `play` statement - the
 starting points for tokens when playback begins.
 
@@ -60,7 +63,12 @@ starting points for tokens when playback begins.
 - `seconds_remaining` - time left before its current `state` node finishes
 - `instance_id` / `instrument_id` - the currently-instantiated instrument voice, if any
 - `params` - the resolved parameters for the current `state`
-- `transform_stack` - active `transform_push` frames inherited from ancestor nodes
+- `state` - where it is in the score's structure (`WalkState`): direction, active
+  `transform_push` frames, enclosing `repeat`/`reverse` bodies, skip counter,
+  parameters in beats and random stream
+
+The rules for walking the graph are in `ScoreWalker`
+(`frontend/src/audio/score_walk.ts`), shared with the piano roll.
 
 On construction, `Conductor` seeds one token per graph entry and immediately
 walks each forward (`walk_forward`) through any leading `passthrough`,
@@ -95,7 +103,8 @@ When a token reaches a `state` node (`enter_state`):
    channel has never been written to; the most recently pushed
    `pushInstrument` wins over either.
 2. `dur` (in beats) is converted to seconds using the current BPM
-   (`60 * dur / bpm`) and added to the token's `seconds_remaining`.
+   (`60 * dur / bpm`, where the innermost `tempo` on the stack replaces the BPM)
+   and added to the token's `seconds_remaining`.
 3. If an instrument is set, `Conductor` calls `instantiate(id)` on that
    instrument's `InstrumentExports` (from `patch_compiler`'s compiled
    output), then `set_param` for each resolved parameter that the
@@ -117,7 +126,9 @@ construction time. While walking backward:
   `transformPopOfPush` (also serialized into the graph) to find the paired
   node's `transforms`/`listenChannel` when a `transform_pop` needs to act as
   a push.
-- `state`, `passthrough`, `signal_emit`, `legato`, and `branch` behave the
+- `branch` and `merge` swap roles as well: the condition is evaluated at the
+  `merge`.
+- `state`, `passthrough`, `signal_emit` and `legato` behave the
   same, just following `prev` edges instead of `next` - a `legato` node
   needs no special-casing here, since marking "the next node reached"
   works identically regardless of which direction that next node is
@@ -138,10 +149,10 @@ once and emits a single `repeat` node pointing at it
 the body `n` times. This keeps the compiled graph's size independent of
 `n`, however large.
 
-Each token tracks a `repeat_stack` of active repeat frames (`{
-repeat_node_id, body_entry_id, body_exit_id, remaining }`), pushed when the
-token enters a `repeat` node (jumping to `body_entry_id`) and popped when it
-reaches `body_exit_id`:
+Each token tracks a `body_stack` of active frames (`{ marker_id,
+body_entry_id, body_exit_id, remaining, outer_direction }`), shared by `repeat`
+and `reverse` and pushed when the token enters such a node (jumping to `body_entry_id`) and popped after it
+leaves `body_exit_id`:
 
 - If `remaining > 0`, the token loops back to `body_entry_id` and
   `remaining` is decremented - the body plays again from the top.
@@ -154,8 +165,8 @@ fresh clone), any state a node carries across visits - most notably a
 naturally shared and correctly reused between repetitions, the same way it
 would be for a plain non-repeated sequence played twice in a row.
 
-Forking (`&`) inside a repeated body copies the current token's
-`repeat_stack` onto every child token, so each branch continues counting
+Forking (`||`) inside a repeated body copies the current token's
+`body_stack` onto every child token, so each branch continues counting
 down its own remaining repetitions independently - the same pattern used
 for `skip_remaining` and `transform_stack`. `repeat` composes with `reverse`
 by tracking `body_entry_id`/`body_exit_id` relative to the token's current
@@ -181,7 +192,7 @@ by the next `state` the token reaches. In `enter_state`:
   the token is carrying (`pending_legato_id`, cleared immediately after
   reading) - i.e. the id of the `legato` node most recently passed through
   on the way to this `state`.
-- Whether to *keep* that voice alive for the next note is decided by
+- Whether to _keep_ that voice alive for the next note is decided by
   looking ahead: `Conductor` follows this `state`'s outgoing edge,
   transparently skipping over any `passthrough`/`transform_push`/
   `transform_pop` nodes in between, to see whether a `legato` node comes
@@ -199,6 +210,13 @@ a chain's instrument name were to change mid-chain, the voice isn't reused
 (a fresh `instantiate` runs instead) to avoid handing one instrument's
 voice to another.
 
+## Chance
+
+`&` and `|` draw from a `RandomStream` (`frontend/src/audio/random_stream.ts`).
+Each entry gets its own stream, derived from `ScoreGraph.seed` or from
+`Math.random()`; each `fork` derives one per branch plus one for what follows
+its `join`. A voice's draws therefore do not depend on the timing of others.
+
 ## Signals
 
 `Conductor` keeps a single `signals: Map<string, {params, instrument?}>`,
@@ -209,7 +227,7 @@ wins, whichever token reaches it first in real time); a `transform_push`
 frame with `listenChannel` set (compiled from
 [`listen`](score-language.md#listen)) reads from it in `enter_state`, as
 described above. This is the only channel through which two independent
-tokens - two `play` machines, or two `fork`/`&` branches that never rejoin -
+tokens - two `play` machines, or two `fork`/`||` branches that never rejoin -
 can affect each other's params at runtime; everything else in the graph is
 local to a single token's lineage.
 
@@ -257,7 +275,7 @@ synthesizes a same-named function available directly in callback code - no
 extra parameter needed:
 
 ```js
-major(degree, octave) // -> values[((degree % n) + n) % n] * 2^floor(degree/n) * 2^octave
+major(degree, octave); // -> values[((degree % n) + n) % n] * 2^floor(degree/n) * 2^octave
 ```
 
 where `n` is the scale's length. It returns a plain multiplier; combine it
@@ -285,7 +303,12 @@ graph's `scales`:
 class GlobalCallbackHandler {
     call(ap) {
         const p = ap[0]?.params;
-        if (!p || p.scale === undefined || p.degree === undefined || p.octave === undefined)
+        if (
+            !p ||
+            p.scale === undefined ||
+            p.degree === undefined ||
+            p.octave === undefined
+        )
             return {};
         return { freq: 440 * scales[p.scale](p.degree, p.octave) };
     }
@@ -319,7 +342,7 @@ count, total duration) instead of every note.
 
 Double-clicking a node opens a **piano roll** (`score_piano_roll.tsx`) -
 a `<canvas>` view with time on the X axis and pitch (`-log2(freq)`) on the
-Y axis, colored by instrument. It's built by *simulating* playback from that
+Y axis, colored by instrument. It's built by _simulating_ playback from that
 node with `ScoreTracer` (`frontend/src/audio/score_timeline.ts`) - a dry-run
 reimplementation of `Conductor`'s `walk_forward`/`enter_state` (no
 `AudioContext`, no instrument instantiation) that records `{start_seconds,
@@ -331,10 +354,10 @@ dur_seconds, freq, instrument, params}` events instead:
 - If the graph loops back through a `state` the trace has already seen (a
   self-referential composition, see
   [Self-reference](score-language.md#self-reference-loops) and
-  [choose](score-language.md#choose)), the trace instead reports a single
+  [if](score-language.md#if)), the trace instead reports a single
   **cycle** of events (one lap through the loop, with its `transform_stack`
   carried over exactly as it would be at runtime, so parameters that evolve
-  across iterations - e.g. a `choose` loop counter - show their real value)
+  across iterations - e.g. an `if` loop counter - show their real value)
   rather than looping forever. Rests/silent states (no `instrument`, or no
   resolvable `freq`) are filtered out before drawing, since they aren't
   notes. Safety caps (`MAX_EVENTS`, `MAX_CYCLES`, `MAX_TOKEN_STEPS`) bound

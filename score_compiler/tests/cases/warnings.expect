@@ -1,0 +1,4 @@
+COMPILES:
+DIAGNOSTIC: 'unused' is never played
+DIAGNOSTIC: repeats forever
+DIAGNOSTIC: "severity":"warning"

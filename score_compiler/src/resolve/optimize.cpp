@@ -1,12 +1,13 @@
 #include "optimize.hpp"
 
-#include "ast/binop_eval.hpp"
+#include "fold.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -25,31 +26,46 @@ auto for_each_edge(ExpandedGraph &graph, const auto &visit_edge) -> void {
             visit_edge(node.repeat_body_entry_id);
             visit_edge(node.repeat_body_exit_id);
         }
+        if (node.kind == NodeKind::Merge) {
+            visit_edge(node.merge_then_exit_id);
+            visit_edge(node.merge_else_exit_id);
+        }
     }
     for (auto &machine : graph.entries)
         for (auto &id : machine) visit_edge(id);
 }
 
-auto is_transparent(const GraphNode &node) -> bool {
+auto has_reverse(const ExpandedGraph &graph) -> bool {
+    return std::ranges::any_of(graph.nodes, [](const auto &node) -> bool {
+        return node.kind == NodeKind::Reverse;
+    });
+}
+
+auto is_transparent(const ExpandedGraph &graph, const GraphNode &node,
+                    bool keep_merges) -> bool {
     if (node.next.size() != 1) return false;
+    if (keep_merges && graph.nodes[node.next[0]].kind == NodeKind::Merge)
+        return false;
+    if (node.kind == NodeKind::Merge) return !keep_merges;
     if (node.kind == NodeKind::Passthrough) return true;
     if (node.kind == NodeKind::Fork) return true;
     if (node.kind == NodeKind::Join && node.join_arity == 1) return true;
     if (node.kind == NodeKind::TransformPush && node.transforms.empty() &&
-        !node.listen_channel)
+        !node.listen_channel && !node.tempo && !node.is_scope)
         return true;
     return false;
 }
 
 auto bypass_transparent_nodes(ExpandedGraph &graph) -> bool {
+    const auto keep_merges = has_reverse(graph);
     std::vector<size_t> final_target(graph.nodes.size());
     for (size_t id = 0; id < graph.nodes.size(); ++id) final_target[id] = id;
 
     for (size_t id = 0; id < graph.nodes.size(); ++id) {
-        if (!is_transparent(graph.nodes[id])) continue;
+        if (!is_transparent(graph, graph.nodes[id], keep_merges)) continue;
         std::vector<size_t> visited;
         size_t cur = id;
-        while (is_transparent(graph.nodes[cur])) {
+        while (is_transparent(graph, graph.nodes[cur], keep_merges)) {
             if (std::ranges::find(visited, cur) != visited.end()) break;
             visited.push_back(cur);
             cur = graph.nodes[cur].next[0];
@@ -68,6 +84,7 @@ auto bypass_transparent_nodes(ExpandedGraph &graph) -> bool {
 }
 
 auto merge_empty_transform_frames(ExpandedGraph &graph) -> bool {
+    const auto keep_merges = has_reverse(graph);
     bool changed = false;
     for_each_edge(graph, [&](size_t &edge) -> void {
         while (graph.nodes[edge].kind == NodeKind::TransformPush &&
@@ -75,147 +92,15 @@ auto merge_empty_transform_frames(ExpandedGraph &graph) -> bool {
             const auto pop_id = graph.nodes[edge].next[0];
             if (graph.nodes[pop_id].kind != NodeKind::TransformPop) break;
             if (graph.nodes[pop_id].next.size() != 1) break;
+            if (keep_merges &&
+                graph.nodes[graph.nodes[pop_id].next[0]].kind ==
+                    NodeKind::Merge)
+                break;
             edge = graph.nodes[pop_id].next[0];
             changed = true;
         }
     });
     return changed;
-}
-
-auto fold_deterministic_and(double lhs, double rhs) -> std::optional<double> {
-    const auto lhs_clip = std::clamp(lhs, 0.0, 1.0);
-    const auto rhs_clip = std::clamp(rhs, 0.0, 1.0);
-    const auto result = lhs_clip * rhs_clip;
-    if (result == 0.0) return 0.0;
-    if (result == 1.0) return 1.0;
-    return std::nullopt;
-}
-
-auto fold_deterministic_or(double lhs, double rhs) -> std::optional<double> {
-    const auto lhs_clip = std::clamp(lhs, 0.0, 1.0);
-    const auto rhs_clip = std::clamp(rhs, 0.0, 1.0);
-    const auto result = lhs_clip + rhs_clip - (lhs_clip * rhs_clip);
-    if (result == 0.0) return 0.0;
-    if (result == 1.0) return 1.0;
-    return std::nullopt;
-}
-
-struct NullExpr {
-    auto operator==(const NullExpr &) const -> bool = default;
-};
-
-struct SkipExpr {
-    auto operator==(const SkipExpr &) const -> bool = default;
-};
-
-using FoldValue = std::variant<ExprValue, NullExpr, SkipExpr>;
-using FoldResult = std::optional<FoldValue>;
-
-auto fold_binary_values(BinOp op, const ExprValue &lhs, const ExprValue &rhs)
-    -> std::optional<ExprValue> {
-    if (op == BinOp::And) {
-        const auto result =
-            fold_deterministic_and(to_double(lhs), to_double(rhs));
-        if (!result) return std::nullopt;
-        return *result;
-    }
-    if (op == BinOp::Or) {
-        const auto result =
-            fold_deterministic_or(to_double(lhs), to_double(rhs));
-        if (!result) return std::nullopt;
-        return *result;
-    }
-    return apply_binary_op(op, lhs, rhs);
-}
-
-auto fold_result_as_double(const FoldResult &result) -> std::optional<double> {
-    if (!result || !std::holds_alternative<ExprValue>(*result))
-        return std::nullopt;
-    const auto &value = std::get<ExprValue>(*result);
-    if (std::holds_alternative<std::string>(value)) return std::nullopt;
-    return to_double(value);
-}
-
-auto fold_constant_expr(const Expr &expr) -> FoldResult {
-    switch (expr.kind) {
-    case Expr::Kind::Number:
-        return FoldValue{std::in_place_type<ExprValue>, expr.number_rational};
-    case Expr::Kind::String:
-        return FoldValue{std::in_place_type<ExprValue>, expr.string_value};
-    case Expr::Kind::Null:
-        return FoldValue{NullExpr{}};
-    case Expr::Kind::Skip:
-        return FoldValue{SkipExpr{}};
-    case Expr::Kind::Binary: {
-        const auto lhs = fold_constant_expr(*expr.lhs);
-        const auto rhs = fold_constant_expr(*expr.rhs);
-        if (!lhs || !rhs || !std::holds_alternative<ExprValue>(*lhs) ||
-            !std::holds_alternative<ExprValue>(*rhs))
-            return std::nullopt;
-        const auto result = fold_binary_values(
-            expr.op, std::get<ExprValue>(*lhs), std::get<ExprValue>(*rhs));
-        if (!result) return std::nullopt;
-        return FoldValue{std::in_place_type<ExprValue>, *result};
-    }
-    case Expr::Kind::Ternary: {
-        const auto cond =
-            fold_result_as_double(fold_constant_expr(*expr.ternary_cond));
-        if (!cond) return std::nullopt;
-        return fold_constant_expr(*cond != 0 ? *expr.ternary_then
-                                             : *expr.ternary_else);
-    }
-    case Expr::Kind::Ident:
-    case Expr::Kind::Array:
-        return std::nullopt;
-    }
-    return std::nullopt;
-}
-
-auto fold_expr_with_params(const Expr &expr,
-                           const std::map<std::string, ExprValue> &params)
-    -> FoldResult {
-    switch (expr.kind) {
-    case Expr::Kind::Number:
-        return FoldValue{std::in_place_type<ExprValue>, expr.number_rational};
-    case Expr::Kind::String:
-        return FoldValue{std::in_place_type<ExprValue>, expr.string_value};
-    case Expr::Kind::Null:
-        return FoldValue{NullExpr{}};
-    case Expr::Kind::Skip:
-        return FoldValue{SkipExpr{}};
-    case Expr::Kind::Ident: {
-        const auto it = params.find(expr.ident_name);
-        if (it == params.end()) return std::nullopt;
-        return FoldValue{std::in_place_type<ExprValue>, it->second};
-    }
-    case Expr::Kind::Binary: {
-        const auto lhs = fold_expr_with_params(*expr.lhs, params);
-        const auto rhs = fold_expr_with_params(*expr.rhs, params);
-        if (!lhs || !rhs || !std::holds_alternative<ExprValue>(*lhs) ||
-            !std::holds_alternative<ExprValue>(*rhs))
-            return std::nullopt;
-        const auto result = fold_binary_values(
-            expr.op, std::get<ExprValue>(*lhs), std::get<ExprValue>(*rhs));
-        if (!result) return std::nullopt;
-        return FoldValue{std::in_place_type<ExprValue>, *result};
-    }
-    case Expr::Kind::Ternary: {
-        const auto cond = [&]() -> std::optional<bool> {
-            if (expr.ternary_cond->kind == Expr::Kind::Ident)
-                return params.contains(expr.ternary_cond->ident_name);
-            const auto cond_value = fold_result_as_double(
-                fold_expr_with_params(*expr.ternary_cond, params));
-            if (!cond_value) return std::nullopt;
-            return *cond_value != 0;
-        }();
-        if (!cond) return std::nullopt;
-        return fold_expr_with_params(
-            *cond ? *expr.ternary_then : *expr.ternary_else, params);
-    }
-    case Expr::Kind::Array:
-        return std::nullopt;
-    }
-    return std::nullopt;
 }
 
 struct TransformScope {
@@ -224,16 +109,58 @@ struct TransformScope {
     bool has_cycle = false;
 };
 
-auto shadows(const GraphNode &node, const std::vector<std::string> &param_names)
+struct TransformNames {
+    std::set<std::string> written;
+    std::set<std::string> read;
+};
+
+auto names_of(const GraphNode &push) -> TransformNames {
+    TransformNames names;
+    for (const auto &entry : push.transforms) {
+        names.written.insert(entry.param_name);
+        collect_idents(*entry.expr, names.read);
+    }
+    return names;
+}
+
+auto depends_on_order(const GraphNode &inner, const TransformNames &outer)
     -> bool {
-    return std::ranges::any_of(node.transforms, [&](const auto &entry) -> bool {
-        return std::ranges::find(param_names, entry.param_name) !=
-               param_names.end();
-    });
+    if (inner.listen_channel) return true;
+    const auto names = names_of(inner);
+    const auto intersects = [](const std::set<std::string> &a,
+                               const std::set<std::string> &b) -> bool {
+        return std::ranges::any_of(
+            a, [&](const auto &name) -> bool { return b.contains(name); });
+    };
+    return intersects(names.written, outer.written) ||
+           intersects(names.written, outer.read) ||
+           intersects(names.read, outer.written);
+}
+
+auto reached_from_outside(const ExpandedGraph &graph, size_t push_id,
+                          const std::vector<size_t> &states) -> bool {
+    std::vector<bool> reached(graph.nodes.size(), false);
+    std::vector<size_t> pending;
+    const auto add = [&](size_t id) -> void {
+        if (id == push_id || reached[id]) return;
+        reached[id] = true;
+        pending.push_back(id);
+    };
+    for (const auto &machine : graph.entries)
+        for (auto id : machine) add(id);
+    while (!pending.empty()) {
+        const auto &node = graph.nodes[pending.back()];
+        pending.pop_back();
+        for (auto succ : node.next) add(succ);
+        if (node.kind == NodeKind::Reverse) add(node.reverse_body_entry_id);
+        if (node.kind == NodeKind::Repeat) add(node.repeat_body_entry_id);
+    }
+    return std::ranges::any_of(states,
+                               [&](size_t id) -> bool { return reached[id]; });
 }
 
 auto find_scope(const ExpandedGraph &graph, size_t push_id,
-                const std::vector<std::string> &param_names)
+                const TransformNames &names)
     -> std::optional<TransformScope> {
     std::optional<size_t> own_pop_id;
     if (const auto it = graph.transform_pop_of_push.find(push_id);
@@ -255,7 +182,7 @@ auto find_scope(const ExpandedGraph &graph, size_t push_id,
                 return;
             }
         } else if (node.kind == NodeKind::TransformPush) {
-            if (shadows(node, param_names)) {
+            if (depends_on_order(node, names)) {
                 aborted = true;
                 return;
             }
@@ -296,6 +223,36 @@ auto find_scope(const ExpandedGraph &graph, size_t push_id,
     return scope;
 }
 
+auto fold_entry(const TransformEntry &entry, const GraphNode &state,
+                const ParamMap &params) -> FoldResult {
+    if (state.is_rest && reads_missing_param(*entry.expr, params))
+        return FoldValue{SkipExpr{}};
+    return fold_expr_with_params(*entry.expr, params);
+}
+
+auto apply_result(const std::string &name, const FoldValue &result,
+                  ParamMap &params) -> void {
+    if (std::holds_alternative<ExprValue>(result))
+        params[name] = std::get<ExprValue>(result);
+    else if (std::holds_alternative<NullExpr>(result))
+        params.erase(name);
+}
+
+auto can_fold_every_entry(const ExpandedGraph &graph, const GraphNode &push,
+                          const TransformScope &scope) -> bool {
+    if (scope.has_cycle) return false;
+    return std::ranges::all_of(scope.states, [&](size_t state_id) -> bool {
+        const auto &state = graph.nodes[state_id];
+        auto params = state.params;
+        return std::ranges::all_of(
+            push.transforms, [&](const auto &entry) -> bool {
+                const auto result = fold_entry(entry, state, params);
+                if (result) apply_result(entry.param_name, *result, params);
+                return result.has_value();
+            });
+    });
+}
+
 auto fold_transforms_into_state(ExpandedGraph &graph) -> bool {
     bool changed = false;
     for (size_t push_id = 0; push_id < graph.nodes.size(); ++push_id) {
@@ -303,23 +260,28 @@ auto fold_transforms_into_state(ExpandedGraph &graph) -> bool {
         if (push_node.kind != NodeKind::TransformPush) continue;
         if (push_node.transforms.empty()) continue;
 
-        std::vector<std::string> param_names;
-        param_names.reserve(push_node.transforms.size());
-        for (const auto &entry : push_node.transforms)
-            param_names.push_back(entry.param_name);
-        const auto scope = find_scope(graph, push_id, param_names);
+        const auto names = names_of(push_node);
+        const auto scope = find_scope(graph, push_id, names);
         if (!scope) continue;
+        if ((scope->has_cycle ||
+             !graph.transform_pop_of_push.contains(push_id)) &&
+            reached_from_outside(graph, push_id, scope->states))
+            continue;
+        const auto reads_own_writes = std::ranges::any_of(
+            names.read, [&](const auto &name) -> bool {
+                return names.written.contains(name) &&
+                       names.written.size() > 1;
+            });
+        if (reads_own_writes &&
+            !can_fold_every_entry(graph, push_node, *scope))
+            continue;
 
         std::vector<TransformEntry> remaining;
         for (const auto &entry : push_node.transforms) {
             if (const auto result = fold_constant_expr(*entry.expr)) {
-                for (auto state_id : scope->states) {
-                    if (std::holds_alternative<ExprValue>(*result))
-                        graph.nodes[state_id].params[entry.param_name] =
-                            std::get<ExprValue>(*result);
-                    else if (std::holds_alternative<NullExpr>(*result))
-                        graph.nodes[state_id].params.erase(entry.param_name);
-                }
+                for (auto state_id : scope->states)
+                    apply_result(entry.param_name, *result,
+                                 graph.nodes[state_id].params);
                 changed = true;
                 continue;
             }
@@ -333,8 +295,8 @@ auto fold_transforms_into_state(ExpandedGraph &graph) -> bool {
             per_state_values.reserve(scope->states.size());
             auto foldable_per_state = true;
             for (auto state_id : scope->states) {
-                const auto result = fold_expr_with_params(
-                    *entry.expr, graph.nodes[state_id].params);
+                const auto &state = graph.nodes[state_id];
+                const auto result = fold_entry(entry, state, state.params);
                 if (!result) {
                     foldable_per_state = false;
                     break;
@@ -345,13 +307,9 @@ auto fold_transforms_into_state(ExpandedGraph &graph) -> bool {
                 remaining.push_back(entry);
                 continue;
             }
-            for (const auto &[state_id, result] : per_state_values) {
-                if (std::holds_alternative<ExprValue>(result))
-                    graph.nodes[state_id].params[entry.param_name] =
-                        std::get<ExprValue>(result);
-                else if (std::holds_alternative<NullExpr>(result))
-                    graph.nodes[state_id].params.erase(entry.param_name);
-            }
+            for (const auto &[state_id, result] : per_state_values)
+                apply_result(entry.param_name, result,
+                             graph.nodes[state_id].params);
             changed = true;
         }
 
@@ -366,6 +324,7 @@ auto fold_transforms_into_state(ExpandedGraph &graph) -> bool {
 struct NodeSignature {
     NodeKind kind;
     std::map<std::string, ExprValue> params;
+    bool is_rest;
     size_t join_arity;
     std::vector<std::pair<std::string, ExprValue>> transforms;
 
@@ -376,6 +335,7 @@ auto make_signature(const GraphNode &node) -> NodeSignature {
     NodeSignature sig{
         .kind = node.kind,
         .params = node.params,
+        .is_rest = node.is_rest,
         .join_arity = node.join_arity,
         .transforms = {},
     };
@@ -390,9 +350,15 @@ auto make_signature(const GraphNode &node) -> NodeSignature {
     return sig;
 }
 
+auto is_unique(const GraphNode &node) -> bool {
+    return node.kind != NodeKind::State && node.kind != NodeKind::Fork &&
+           node.kind != NodeKind::Passthrough;
+}
+
 auto structural_cse(ExpandedGraph &graph) -> bool {
     const auto n = graph.nodes.size();
     if (n == 0) return false;
+    if (has_reverse(graph)) return false;
 
     std::vector<size_t> part(n, 0);
     {
@@ -404,6 +370,7 @@ auto structural_cse(ExpandedGraph &graph) -> bool {
         for (size_t id = 0; id < n; ++id) {
             auto placed = false;
             for (const auto &[existing_id, existing_part] : sig_to_part) {
+                if (is_unique(graph.nodes[id])) break;
                 if (sigs[existing_id] == sigs[id]) {
                     part[id] = existing_part;
                     placed = true;
@@ -441,16 +408,7 @@ auto structural_cse(ExpandedGraph &graph) -> bool {
     }
 
     for (size_t id = 0; id < n; ++id)
-        if (graph.nodes[id].kind == NodeKind::Join ||
-            graph.nodes[id].kind == NodeKind::TransformPush ||
-            graph.nodes[id].kind == NodeKind::TransformPop ||
-            graph.nodes[id].kind == NodeKind::Branch ||
-            graph.nodes[id].kind == NodeKind::SignalEmit ||
-            graph.nodes[id].kind == NodeKind::Reverse ||
-            graph.nodes[id].kind == NodeKind::Legato ||
-            graph.nodes[id].kind == NodeKind::Skip ||
-            graph.nodes[id].kind == NodeKind::Repeat)
-            part[id] = n + id;
+        if (is_unique(graph.nodes[id])) part[id] = n + id;
 
     std::unordered_map<size_t, size_t> representative;
     for (size_t id = 0; id < n; ++id) representative.try_emplace(part[id], id);
@@ -523,9 +481,18 @@ auto renumber_topological(ExpandedGraph &graph) -> void {
             node.repeat_body_entry_id = new_id[node.repeat_body_entry_id];
             node.repeat_body_exit_id = new_id[node.repeat_body_exit_id];
         }
+        if (node.kind == NodeKind::Merge) {
+            node.merge_then_exit_id = new_id[node.merge_then_exit_id];
+            node.merge_else_exit_id = new_id[node.merge_else_exit_id];
+        }
     }
     for (auto &machine : graph.entries)
         for (auto &id : machine) id = new_id[id];
+
+    std::unordered_map<size_t, size_t> new_pop_of_push;
+    for (const auto &[push_id, pop_id] : graph.transform_pop_of_push)
+        new_pop_of_push[new_id[push_id]] = new_id[pop_id];
+    graph.transform_pop_of_push = std::move(new_pop_of_push);
 
     graph.nodes = std::move(reordered);
 }

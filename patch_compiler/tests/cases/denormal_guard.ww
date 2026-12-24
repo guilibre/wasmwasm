@@ -1,0 +1,7 @@
+static y = 0
+buf = delay 64 {_. 0}
+
+y = IN[0] + y*0.5
+buf <- IN[1] + @buf*0.5
+
+OUT[0] <- y + @buf

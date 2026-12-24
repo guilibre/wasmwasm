@@ -1,12 +1,14 @@
 #include "ast/binop_eval.hpp"
 #include "compile.hpp"
 #include "diagnostics.hpp"
+#include "lsp/lsp.hpp"
 #include "parser/parser.hpp"
 #include "resolve/resolver.hpp"
 #include <iostream>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -42,6 +44,11 @@ struct Expectation {
     std::optional<size_t> line;
     std::optional<size_t> col;
     std::string message_contains;
+    std::vector<std::string> json;
+    std::vector<std::string> not_json;
+    std::vector<std::string> diagnostics;
+    std::vector<std::string> not_diagnostics;
+    bool compiles = false;
 };
 
 auto parse_expectations(const std::string &text) -> Expectation {
@@ -68,6 +75,16 @@ auto parse_expectations(const std::string &text) -> Expectation {
             exp.col = std::stoul(value);
         else if (directive == "CONTAINS")
             exp.message_contains = value;
+        else if (directive == "COMPILES")
+            exp.compiles = true;
+        else if (directive == "JSON")
+            exp.json.push_back(value);
+        else if (directive == "NOT_JSON")
+            exp.not_json.push_back(value);
+        else if (directive == "DIAGNOSTIC")
+            exp.diagnostics.push_back(value);
+        else if (directive == "NOT_DIAGNOSTIC")
+            exp.not_diagnostics.push_back(value);
         else
             throw std::runtime_error("unknown directive: " + directive);
     }
@@ -84,9 +101,10 @@ struct Failure {
 // score_compiler/src/lsp/lsp.cpp do: catch the three specific compiler
 // exception types, normalize their 1-based position via the shared
 // diagnostics.hpp helper, and treat everything else as a plain failure.
-auto try_compile(const std::string &source) -> std::optional<Failure> {
+auto try_compile(const std::string &source, std::string &json)
+    -> std::optional<Failure> {
     try {
-        (void)compile_to_json(source);
+        json = compile_to_json(source);
         return std::nullopt;
     } catch (const ParseException &e) {
         const auto [line, col] = normalize_position(e.line, e.col);
@@ -100,6 +118,25 @@ auto try_compile(const std::string &source) -> std::optional<Failure> {
     }
 }
 
+auto check_contains(const std::string &what, const std::string &text,
+                    const std::vector<std::string> &wanted,
+                    const std::vector<std::string> &unwanted) -> bool {
+    bool ok = true;
+    for (const auto &part : wanted)
+        if (text.find(part) == std::string::npos) {
+            std::cerr << what << " should contain '" << part << "': " << text
+                      << "\n";
+            ok = false;
+        }
+    for (const auto &part : unwanted)
+        if (text.find(part) != std::string::npos) {
+            std::cerr << what << " should not contain '" << part
+                      << "': " << text << "\n";
+            ok = false;
+        }
+    return ok;
+}
+
 } // namespace
 
 auto main() -> int {
@@ -107,13 +144,31 @@ auto main() -> int {
         const auto fixture = read_fixture_from_stdin();
         const auto expect = parse_expectations(fixture.expect_text);
 
-        const auto failure = try_compile(fixture.score_source);
+        const auto diagnostics_ok = check_contains(
+            "diagnostics", lsp_diagnostics(fixture.score_source),
+            expect.diagnostics, expect.not_diagnostics);
+
+        std::string json;
+        const auto failure = try_compile(fixture.score_source, json);
+        if (expect.compiles || !expect.json.empty()) {
+            if (failure) {
+                std::cerr << "expected compilation to succeed, but got '"
+                          << failure->message << "' at " << failure->line << ":"
+                          << failure->col << "\n";
+                return 1;
+            }
+            if (!check_contains("graph", json, expect.json, expect.not_json) ||
+                !diagnostics_ok)
+                return 1;
+            std::cout << "OK\n";
+            return 0;
+        }
         if (!failure) {
             std::cerr << "expected compilation to fail, but it succeeded\n";
             return 1;
         }
 
-        bool ok = true;
+        bool ok = diagnostics_ok;
         if (expect.line && *expect.line != failure->line) {
             std::cerr << "line mismatch: expected " << *expect.line << ", got "
                       << failure->line << "\n";

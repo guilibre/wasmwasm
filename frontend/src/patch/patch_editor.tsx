@@ -208,8 +208,8 @@ export function PatchEditor({ store }: Props) {
                 edgeTypes={EDGE_TYPES}
                 defaultEdgeOptions={{ pathOptions: { offset: 0 } } as DefaultEdgeOptions}
 
-                onNodesChange={on_nodes_change}
-                onEdgesChange={on_edges_change}
+                onNodesChange={(changes) => on_nodes_change(changes.toArray())}
+                onEdgesChange={(changes) => on_edges_change(changes.toArray())}
                 onConnect={on_connect}
                 isValidConnection={is_valid_connection}
                 onNodeDoubleClick={on_node_double_click}

@@ -2,12 +2,15 @@
 
 #include "binaryen-c.h"
 #include "instance_layout.hpp"
+#include "ir/ir.hpp"
 #include "routing/routing.hpp"
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -106,6 +109,21 @@ auto resolve_feedback_source(
         BinaryenConst(mod, BinaryenLiteralInt32(static_cast<int32_t>(
                                layout.out_ports_offset + (port_idx * 8)))));
     return BinaryenLoad(mod, 8, false, 0, 8, BinaryenTypeFloat64(), addr, "0");
+}
+
+auto contains_die(const std::vector<IRInstr> &body) -> bool {
+    return std::ranges::any_of(body, [](const IRInstr &instr) -> bool {
+        if (std::holds_alternative<IRDie>(instr)) return true;
+        const auto *branch = std::get_if<IRIf>(&instr);
+        return branch != nullptr && (contains_die(branch->body->then_body) ||
+                                     contains_die(branch->body->else_body));
+    });
+}
+
+auto contains_die(const IRModule &ir) -> bool {
+    return std::ranges::any_of(ir.functions, [](const IRFunction &fn) -> bool {
+        return contains_die(fn.body);
+    });
 }
 
 } // namespace
@@ -236,137 +254,136 @@ void emit_main_loop(
         [&](const InstrumentGroup &group,
             std::vector<BinaryenExpressionRef> &stmts) -> void {
         if (group.module_names.empty()) return;
-            const auto &shared_layout = layouts.at(group.module_names.front());
-            const std::unordered_set<std::string> same_group_modules(
-                group.module_names.begin(), group.module_names.end());
+        const auto &shared_layout = layouts.at(group.module_names.front());
+        const std::unordered_set<std::string> same_group_modules(
+            group.module_names.begin(), group.module_names.end());
 
-            for (const auto &name : group.module_names)
-                reset_outputs(route_by_name.at(name)->ir, out_locals, stmts);
+        for (const auto &name : group.module_names)
+            reset_outputs(route_by_name.at(name)->ir, out_locals, stmts);
 
-            stmts.push_back(BinaryenLocalSet(
-                mod, SLOT, BinaryenConst(mod, BinaryenLiteralInt32(0))));
+        stmts.push_back(BinaryenLocalSet(
+            mod, SLOT, BinaryenConst(mod, BinaryenLiteralInt32(0))));
 
-            std::vector<BinaryenExpressionRef> loop_stmts;
-            auto slot_get = [&]() -> BinaryenExpressionRef {
-                return BinaryenLocalGet(mod, CUR_SLOT, BinaryenTypeInt32());
+        std::vector<BinaryenExpressionRef> loop_stmts;
+        auto slot_get = [&]() -> BinaryenExpressionRef {
+            return BinaryenLocalGet(mod, CUR_SLOT, BinaryenTypeInt32());
+        };
+
+        loop_stmts.push_back(BinaryenLocalSet(
+            mod, CUR_SLOT,
+            BinaryenLoad(
+                mod, 4, false, 0, 4, BinaryenTypeInt32(),
+                dense_addr(mod, shared_layout,
+                           BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32())),
+                "0")));
+
+        std::vector<BinaryenExpressionRef> live_body;
+        for (const auto &name : group.module_names)
+            reset_outputs(route_by_name.at(name)->ir, cur_locals, live_body);
+        for (const auto &name : group.module_names) {
+            const auto &route = *route_by_name.at(name);
+            const auto &layout = layouts.at(name);
+            emit_block_body(route, layout, slot_get, same_group_modules,
+                            live_body);
+        }
+
+        for (auto *live_stmt : live_body) loop_stmts.push_back(live_stmt);
+
+        loop_stmts.push_back(BinaryenLocalSet(
+            mod, SLOT,
+            BinaryenBinary(mod, BinaryenAddInt32(),
+                           BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32()),
+                           BinaryenConst(mod, BinaryenLiteralInt32(1)))));
+
+        const auto loop_label = group.id + "$main$instance_loop";
+        loop_stmts.push_back(BinaryenBreak(
+            mod, loop_label.c_str(),
+            BinaryenBinary(mod, BinaryenLtUInt32(),
+                           BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32()),
+                           active_count_load(mod, shared_layout)),
+            nullptr));
+
+        auto *loop_body = BinaryenBlock(
+            mod, nullptr, loop_stmts.data(),
+            static_cast<BinaryenIndex>(loop_stmts.size()), BinaryenTypeNone());
+        stmts.push_back(BinaryenIf(
+            mod,
+            BinaryenBinary(mod, BinaryenLtUInt32(),
+                           BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32()),
+                           active_count_load(mod, shared_layout)),
+            BinaryenLoop(mod, loop_label.c_str(), loop_body), nullptr));
+
+        // The pending-kill list is shared by the whole instrument, and only
+        // `die` appends to it.
+        const auto group_can_die = std::ranges::any_of(
+            group.module_names, [&](const std::string &name) -> bool {
+                return contains_die(route_by_name.at(name)->ir);
+            });
+        if (group_can_die) {
+            std::vector<BinaryenExpressionRef> kill_loop_stmts;
+            auto kill_idx_get = [&]() -> BinaryenExpressionRef {
+                return BinaryenLocalGet(mod, KILL_IDX, BinaryenTypeInt32());
             };
+            auto *pending_slot = BinaryenLoad(
+                mod, 4, false, 0, 4, BinaryenTypeInt32(),
+                BinaryenBinary(
+                    mod, BinaryenAddInt32(),
+                    BinaryenConst(mod,
+                                  BinaryenLiteralInt32(static_cast<int32_t>(
+                                      shared_layout.pending_kills_base))),
+                    BinaryenBinary(
+                        mod, BinaryenMulInt32(), kill_idx_get(),
+                        BinaryenConst(mod, BinaryenLiteralInt32(4)))),
+                "0");
+            std::array<BinaryenExpressionRef, 1> free_args = {pending_slot};
+            const auto free_fn_name = group.id + "$free_slot";
+            kill_loop_stmts.push_back(BinaryenCall(mod, free_fn_name.c_str(),
+                                                   free_args.data(), 1,
+                                                   BinaryenTypeNone()));
 
-            loop_stmts.push_back(BinaryenLocalSet(
-                mod, CUR_SLOT,
-                BinaryenLoad(mod, 4, false, 0, 4, BinaryenTypeInt32(),
-                             dense_addr(mod, shared_layout,
-                                        BinaryenLocalGet(mod, SLOT,
-                                                         BinaryenTypeInt32())),
-                             "0")));
-
-            std::vector<BinaryenExpressionRef> live_body;
-            for (const auto &name : group.module_names)
-                reset_outputs(route_by_name.at(name)->ir, cur_locals,
-                              live_body);
-            for (const auto &name : group.module_names) {
-                const auto &route = *route_by_name.at(name);
-                const auto &layout = layouts.at(name);
-                emit_block_body(route, layout, slot_get, same_group_modules,
-                                live_body);
-            }
-
-            for (auto *live_stmt : live_body) loop_stmts.push_back(live_stmt);
-
-            loop_stmts.push_back(BinaryenLocalSet(
-                mod, SLOT,
-                BinaryenBinary(mod, BinaryenAddInt32(),
-                               BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32()),
+            kill_loop_stmts.push_back(BinaryenLocalSet(
+                mod, KILL_IDX,
+                BinaryenBinary(mod, BinaryenAddInt32(), kill_idx_get(),
                                BinaryenConst(mod, BinaryenLiteralInt32(1)))));
 
-            const auto loop_label = group.id + "$main$instance_loop";
-            loop_stmts.push_back(BinaryenBreak(
-                mod, loop_label.c_str(),
-                BinaryenBinary(mod, BinaryenLtUInt32(),
-                               BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32()),
-                               active_count_load(mod, shared_layout)),
-                nullptr));
+            auto *pending_count = BinaryenLoad(
+                mod, 4, false, 0, 4, BinaryenTypeInt32(),
+                BinaryenConst(mod, BinaryenLiteralInt32(static_cast<int32_t>(
+                                       shared_layout.pending_kill_count_addr))),
+                "0");
+            const auto kill_loop_label = group.id + "$main$kill_loop";
+            kill_loop_stmts.push_back(
+                BinaryenBreak(mod, kill_loop_label.c_str(),
+                              BinaryenBinary(mod, BinaryenLtUInt32(),
+                                             kill_idx_get(), pending_count),
+                              nullptr));
 
-            auto *loop_body =
-                BinaryenBlock(mod, nullptr, loop_stmts.data(),
-                              static_cast<BinaryenIndex>(loop_stmts.size()),
-                              BinaryenTypeNone());
+            auto *kill_loop_body = BinaryenBlock(
+                mod, nullptr, kill_loop_stmts.data(),
+                static_cast<BinaryenIndex>(kill_loop_stmts.size()),
+                BinaryenTypeNone());
+
+            stmts.push_back(BinaryenLocalSet(
+                mod, KILL_IDX, BinaryenConst(mod, BinaryenLiteralInt32(0))));
+            auto *pending_count_check = BinaryenLoad(
+                mod, 4, false, 0, 4, BinaryenTypeInt32(),
+                BinaryenConst(mod, BinaryenLiteralInt32(static_cast<int32_t>(
+                                       shared_layout.pending_kill_count_addr))),
+                "0");
             stmts.push_back(BinaryenIf(
                 mod,
-                BinaryenBinary(mod, BinaryenLtUInt32(),
-                               BinaryenLocalGet(mod, SLOT, BinaryenTypeInt32()),
-                               active_count_load(mod, shared_layout)),
-                BinaryenLoop(mod, loop_label.c_str(), loop_body), nullptr));
+                BinaryenBinary(mod, BinaryenLtUInt32(), kill_idx_get(),
+                               pending_count_check),
+                BinaryenLoop(mod, kill_loop_label.c_str(), kill_loop_body),
+                nullptr));
 
-            {
-                std::vector<BinaryenExpressionRef> kill_loop_stmts;
-                auto kill_idx_get = [&]() -> BinaryenExpressionRef {
-                    return BinaryenLocalGet(mod, KILL_IDX, BinaryenTypeInt32());
-                };
-                auto *pending_slot = BinaryenLoad(
-                    mod, 4, false, 0, 4, BinaryenTypeInt32(),
-                    BinaryenBinary(
-                        mod, BinaryenAddInt32(),
-                        BinaryenConst(mod,
-                                      BinaryenLiteralInt32(static_cast<int32_t>(
-                                          shared_layout.pending_kills_base))),
-                        BinaryenBinary(
-                            mod, BinaryenMulInt32(), kill_idx_get(),
-                            BinaryenConst(mod, BinaryenLiteralInt32(4)))),
-                    "0");
-                std::array<BinaryenExpressionRef, 1> free_args = {pending_slot};
-                const auto free_fn_name = group.id + "$free_slot";
-                kill_loop_stmts.push_back(
-                    BinaryenCall(mod, free_fn_name.c_str(), free_args.data(), 1,
-                                 BinaryenTypeNone()));
-
-                kill_loop_stmts.push_back(BinaryenLocalSet(
-                    mod, KILL_IDX,
-                    BinaryenBinary(
-                        mod, BinaryenAddInt32(), kill_idx_get(),
-                        BinaryenConst(mod, BinaryenLiteralInt32(1)))));
-
-                auto *pending_count = BinaryenLoad(
-                    mod, 4, false, 0, 4, BinaryenTypeInt32(),
-                    BinaryenConst(mod,
-                                  BinaryenLiteralInt32(static_cast<int32_t>(
-                                      shared_layout.pending_kill_count_addr))),
-                    "0");
-                const auto kill_loop_label = group.id + "$main$kill_loop";
-                kill_loop_stmts.push_back(
-                    BinaryenBreak(mod, kill_loop_label.c_str(),
-                                  BinaryenBinary(mod, BinaryenLtUInt32(),
-                                                 kill_idx_get(), pending_count),
-                                  nullptr));
-
-                auto *kill_loop_body = BinaryenBlock(
-                    mod, nullptr, kill_loop_stmts.data(),
-                    static_cast<BinaryenIndex>(kill_loop_stmts.size()),
-                    BinaryenTypeNone());
-
-                stmts.push_back(BinaryenLocalSet(
-                    mod, KILL_IDX,
-                    BinaryenConst(mod, BinaryenLiteralInt32(0))));
-                auto *pending_count_check = BinaryenLoad(
-                    mod, 4, false, 0, 4, BinaryenTypeInt32(),
-                    BinaryenConst(mod,
-                                  BinaryenLiteralInt32(static_cast<int32_t>(
-                                      shared_layout.pending_kill_count_addr))),
-                    "0");
-                stmts.push_back(BinaryenIf(
-                    mod,
-                    BinaryenBinary(mod, BinaryenLtUInt32(), kill_idx_get(),
-                                   pending_count_check),
-                    BinaryenLoop(mod, kill_loop_label.c_str(), kill_loop_body),
-                    nullptr));
-
-                stmts.push_back(BinaryenStore(
-                    mod, 4, 0, 4,
-                    BinaryenConst(mod,
-                                  BinaryenLiteralInt32(static_cast<int32_t>(
-                                      shared_layout.pending_kill_count_addr))),
-                    BinaryenConst(mod, BinaryenLiteralInt32(0)),
-                    BinaryenTypeInt32(), "0"));
-            }
+            stmts.push_back(BinaryenStore(
+                mod, 4, 0, 4,
+                BinaryenConst(mod, BinaryenLiteralInt32(static_cast<int32_t>(
+                                       shared_layout.pending_kill_count_addr))),
+                BinaryenConst(mod, BinaryenLiteralInt32(0)),
+                BinaryenTypeInt32(), "0"));
+        }
     };
 
     static const std::unordered_set<std::string> no_group_modules;

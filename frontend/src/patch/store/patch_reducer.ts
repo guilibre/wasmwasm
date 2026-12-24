@@ -1,4 +1,4 @@
-import { applyNodeChanges, applyEdgeChanges } from '@xyflow/react';
+import { NodeChangeset, EdgeChangeset } from '@xyflow/react';
 import type { Edge, Node, NodeChange } from '@xyflow/react';
 import { scan_arity, scan_params, parse_out_name, parse_in_name } from './code_scanning';
 import {
@@ -184,7 +184,7 @@ function patch_reducer(state: PatchState, action: PatchAction): PatchState {
             );
             return map_active(state, (i) => ({
                 ...i,
-                nodes: applyNodeChanges(filtered_changes, i.nodes),
+                nodes: new NodeChangeset(filtered_changes).applyTo(i.nodes),
                 edges:
                     removed_ids.size > 0
                         ? i.edges.filter(
@@ -204,7 +204,7 @@ function patch_reducer(state: PatchState, action: PatchAction): PatchState {
             if (relevant.length === 0) return state;
             return map_active(state, (i) => ({
                 ...i,
-                edges: applyEdgeChanges(relevant, i.edges),
+                edges: new EdgeChangeset(relevant).applyTo(i.edges),
             }));
         }
         case 'connect': {
@@ -242,7 +242,9 @@ function patch_reducer(state: PatchState, action: PatchAction): PatchState {
                 ...state,
                 orchestra: {
                     ...state.orchestra,
-                    global_nodes: applyNodeChanges(filtered_changes, state.orchestra.global_nodes),
+                    global_nodes: new NodeChangeset(filtered_changes).applyTo(
+                        state.orchestra.global_nodes,
+                    ),
                     global_edges:
                         removed_ids.size > 0
                             ? state.orchestra.global_edges.filter(
@@ -260,7 +262,7 @@ function patch_reducer(state: PatchState, action: PatchAction): PatchState {
                 ...state,
                 orchestra: {
                     ...state.orchestra,
-                    global_edges: applyEdgeChanges(relevant, state.orchestra.global_edges),
+                    global_edges: new EdgeChangeset(relevant).applyTo(state.orchestra.global_edges),
                 },
             };
         }

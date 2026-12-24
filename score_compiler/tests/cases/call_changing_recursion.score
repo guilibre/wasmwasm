@@ -1,0 +1,2 @@
+sub(d) = C!d sub(d / 2);
+play sub(1);

@@ -1,0 +1,1 @@
+play (C |> tempo 60) |> fit 1;

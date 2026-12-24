@@ -47,25 +47,27 @@ play melody;
 
 ## 5. Adjust timing
 
-`!` is shorthand for scaling `dur`:
+`!` sets the duration of every note, in beats:
 
 ```SCORE
 melody = (C E G C)@{instrument: "Lead"}!1/2;
 play melody;
 ```
 
-Every note in `melody` now lasts half as long.
+Every note in `melody` now lasts half a beat. To set the length of a whole
+group instead, use `fit`: `(C E G) |> fit 1` is a triplet in one beat. `r` is a
+rest, and takes `!` like a note.
 
 ## 6. Add a second voice in parallel
 
-`&` forks playback - branches run at the same time and rejoin when both
+`||` forks playback - branches run at the same time and rejoin when both
 finish:
 
 ```SCORE
-bass = { instrument: "Lead" freq: 110 dur: 2 }
+bass = {instrument: "Lead"; freq: 110; dur: 2};
 melody = (C E G C)@{instrument: "Lead"}!1/2;
 
-play melody & bass;
+play melody || bass;
 ```
 
 ## 7. Transform pitch dynamically
@@ -98,28 +100,41 @@ clock = (C E G C)@{instrument: "Lead"}!1/2 clock;
 play clock;
 ```
 
-## 9. Conditional loops with `choose`
+## 9. Conditional loops with `if`
 
-`choose <predicate> <a> <b>` plays `a` if `<predicate>` is true, `b`
-otherwise - checked against the parameters of the last note played before
-it. Combined with self-reference (step 8), this lets a loop stop instead of
-running forever:
+`if <predicate> then <a> else <b> end` chooses between two compositions,
+according to the parameters of the last note played before it. Combined with
+self-reference (step 8), it lets a loop stop:
 
 ```SCORE
 verse = (C E G C)@{instrument: "Lead"; count: 0}!1/2;
-outro = (C, C,)@{instrument: "Lead"}!2;
-song = verse choose count < 3 (song@{count: count + 1}) outro;
+outro = (C, C,)@{instrument: "Lead"; count: 0}!2;
+song = verse
+  if count < 3 then
+    song@{count: count + 1}
+  else
+    outro
+  end;
 
 play song;
 ```
 
-`song` plays `verse`, then either loops back into itself (bumping `count`)
-or falls through to `outro`, depending on whether `count` is still under 3.
-This is the compile-time counterpart to step 9's live control: `choose`
-picks a path based on parameters baked into the score itself, while a JS
-callback reacts to state from outside it.
+`song` plays `verse`, then either loops back into itself (bumping `count`) or
+falls through to `outro`, depending on whether `count` is still under 3.
 
-## 10. Live control from JS
+## 10. Reuse with parameters
+
+A composition can take parameters, separated by `;`:
+
+```SCORE
+motif(x; d) = (x E G x')@{instrument: "Lead"}!d;
+play motif(C; 1/2) motif(D; 1/4);
+```
+
+`x` is played, so it takes a composition; `d` is used in an expression, so it
+takes a value.
+
+## 11. Live control from JS
 
 Everything so far is fixed at compile time. To react to what's currently
 playing - e.g. add drift, follow a live scale, or read UI state - author an

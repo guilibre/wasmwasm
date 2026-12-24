@@ -1,0 +1,2 @@
+clock = C clock@{vol: 0.5};
+play clock;

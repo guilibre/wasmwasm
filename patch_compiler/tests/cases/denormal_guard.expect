@@ -1,0 +1,4 @@
+# the add/subtract pair must survive the fast-math optimizer
+CONTAINS: (f64.const 1e-18)
+CONTAINS: (f64.const -1e-18)
+NOT_CONTAINS: unreachable

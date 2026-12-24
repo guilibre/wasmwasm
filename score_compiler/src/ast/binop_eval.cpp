@@ -1,6 +1,8 @@
 #include "binop_eval.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 auto to_double(const ExprValue &value) -> double {
     if (std::holds_alternative<Rational>(value))
@@ -11,29 +13,13 @@ auto to_double(const ExprValue &value) -> double {
 
 namespace {
 
-auto apply_rational_or_double(BinOp op, const ExprValue &lhs,
-                              const ExprValue &rhs)
-    -> std::optional<ExprValue> {
-    if (std::holds_alternative<Rational>(lhs) &&
-        std::holds_alternative<Rational>(rhs)) {
-        const auto &a = std::get<Rational>(lhs);
-        const auto &b = std::get<Rational>(rhs);
-        switch (op) {
-        case BinOp::Add:
-            return a + b;
-        case BinOp::Sub:
-            return a - b;
-        case BinOp::Mul:
-            return a * b;
-        case BinOp::Div:
-            if (b.num == 0) return std::nullopt;
-            return a / b;
-        default:
-            break;
-        }
-    }
-    const auto a = to_double(lhs);
-    const auto b = to_double(rhs);
+auto certain_outcome(double probability) -> std::optional<ExprValue> {
+    if (probability == 0.0) return 0.0;
+    if (probability == 1.0) return 1.0;
+    return std::nullopt;
+}
+
+auto apply_double(BinOp op, double a, double b) -> std::optional<ExprValue> {
     switch (op) {
     case BinOp::Add:
         return a + b;
@@ -47,6 +33,34 @@ auto apply_rational_or_double(BinOp op, const ExprValue &lhs,
     default:
         return std::nullopt;
     }
+}
+
+auto apply_rational_or_double(BinOp op, const ExprValue &lhs,
+                              const ExprValue &rhs)
+    -> std::optional<ExprValue> {
+    if (std::holds_alternative<Rational>(lhs) &&
+        std::holds_alternative<Rational>(rhs)) {
+        const auto &a = std::get<Rational>(lhs);
+        const auto &b = std::get<Rational>(rhs);
+        try {
+            switch (op) {
+            case BinOp::Add:
+                return a + b;
+            case BinOp::Sub:
+                return a - b;
+            case BinOp::Mul:
+                return a * b;
+            case BinOp::Div:
+                if (b.num == 0) return std::nullopt;
+                return a / b;
+            default:
+                break;
+            }
+        } catch (const std::overflow_error &) {
+            return apply_double(op, a.to_double(), b.to_double());
+        }
+    }
+    return apply_double(op, to_double(lhs), to_double(rhs));
 }
 
 } // namespace
@@ -99,9 +113,13 @@ auto apply_binary_op(BinOp op, const ExprValue &lhs, const ExprValue &rhs)
     case BinOp::GtEq:
         return to_double(lhs) >= to_double(rhs) ? 1.0 : 0.0;
     case BinOp::And:
-        return (to_double(lhs) != 0 && to_double(rhs) != 0) ? 1.0 : 0.0;
-    case BinOp::Or:
-        return (to_double(lhs) != 0 || to_double(rhs) != 0) ? 1.0 : 0.0;
+        return certain_outcome(std::clamp(to_double(lhs), 0.0, 1.0) *
+                               std::clamp(to_double(rhs), 0.0, 1.0));
+    case BinOp::Or: {
+        const auto a = std::clamp(to_double(lhs), 0.0, 1.0);
+        const auto b = std::clamp(to_double(rhs), 0.0, 1.0);
+        return certain_outcome(a + b - (a * b));
+    }
     }
     return std::nullopt;
 }
@@ -111,12 +129,16 @@ auto fold_expr_value(const Expr &expr) -> ExprValue {
     if (expr.kind == Expr::Kind::String) return expr.string_value;
     if (expr.kind == Expr::Kind::Ident)
         throw FoldException("identifier '" + expr.ident_name +
-                                "' is only allowed in a '@{...}' field value",
+                                "' has no value here: parameters can only be "
+                                "read in '@{...}' fields and 'if' predicates",
                             expr.line, expr.column);
     if (expr.kind == Expr::Kind::Null) return std::string{};
     if (expr.kind == Expr::Kind::Skip)
         throw FoldException("'skip' is not a valid field value", expr.line,
                             expr.column);
+    if (expr.kind == Expr::Kind::Array)
+        throw FoldException("a list is only allowed in a scale declaration",
+                            expr.line, expr.column);
     if (expr.kind == Expr::Kind::Ternary)
         return to_double(fold_expr_value(*expr.ternary_cond)) != 0
                    ? fold_expr_value(*expr.ternary_then)
@@ -142,6 +164,10 @@ auto fold_expr_value(const Expr &expr) -> ExprValue {
             throw FoldException("division by zero", expr.line, expr.column);
     }
     const auto result = apply_binary_op(expr.op, lhs, rhs);
+    if (!result && (expr.op == BinOp::And || expr.op == BinOp::Or))
+        throw FoldException("this value depends on chance, but a constant is "
+                            "required here",
+                            expr.line, expr.column);
     if (!result)
         throw FoldException("invalid operation", expr.line, expr.column);
     return *result;

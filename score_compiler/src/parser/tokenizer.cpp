@@ -28,16 +28,17 @@ auto make(TokenKind kind, std::string lexeme, size_t line, size_t column)
 } // namespace
 
 auto Token::to_string() const -> std::string {
-    static constexpr std::array<const char *, 44> names = {
-        "Ident",     "Number",    "String",    "Equals",   "Colon",
-        "Semicolon", "Plus",      "Minus",     "Star",     "Slash",
-        "Percent",   "LBrace",    "RBrace",    "LParen",   "RParen",
-        "LBracket",  "RBracket",  "Comma",     "Tick",     "Tilde",
-        "Caret",     "At",        "Ampersand", "Pipe",     "Bang",
-        "Question",  "EqEq",      "NotEq",     "Less",     "Greater",
-        "LessEq",    "GreaterEq", "KwPlay",    "KwNull",   "KwReverse",
-        "KwRepeat",  "KwChoose",  "KwEmit",    "KwListen", "KwConst",
-        "KwSkip",    "Or",        "Eof",       "Invalid",
+    static constexpr std::array<const char *, 49> names = {
+        "Ident",     "Number",   "String",    "Equals",   "Colon",
+        "Semicolon", "Plus",     "Minus",     "Star",     "Slash",
+        "Percent",   "LBrace",   "RBrace",    "LParen",   "RParen",
+        "LBracket",  "RBracket", "Comma",     "Tick",     "Tilde",
+        "Caret",     "At",       "Ampersand", "BarBar",   "Pipe",
+        "Bang",      "Question", "EqEq",      "NotEq",    "Less",
+        "Greater",   "LessEq",   "GreaterEq", "KwPlay",   "KwNull",
+        "KwReverse", "KwRepeat", "KwChoose",  "KwIf",     "KwThen",
+        "KwElse",    "KwEnd",    "KwEmit",    "KwListen", "KwConst",
+        "KwSkip",    "Or",       "Eof",       "Invalid",
     };
     std::string out = names[static_cast<uint8_t>(kind)];
     out += " '" + lexeme + "' @" + std::to_string(line) + ":" +
@@ -102,6 +103,10 @@ auto Tokenizer::scan_identifier() -> Token {
         return make(TokenKind::KwRepeat, lexeme, line, column);
     if (lexeme == "choose")
         return make(TokenKind::KwChoose, lexeme, line, column);
+    if (lexeme == "if") return make(TokenKind::KwIf, lexeme, line, column);
+    if (lexeme == "then") return make(TokenKind::KwThen, lexeme, line, column);
+    if (lexeme == "else") return make(TokenKind::KwElse, lexeme, line, column);
+    if (lexeme == "end") return make(TokenKind::KwEnd, lexeme, line, column);
     if (lexeme == "emit") return make(TokenKind::KwEmit, lexeme, line, column);
     if (lexeme == "listen")
         return make(TokenKind::KwListen, lexeme, line, column);
@@ -138,6 +143,13 @@ auto Tokenizer::scan_number() -> Token {
 auto Tokenizer::is_done() const -> bool { return done; }
 
 auto Tokenizer::next() -> Token {
+    const auto previous_end = current;
+    auto tok = scan();
+    tok.glued = previous_end != 0 && start == previous_end;
+    return tok;
+}
+
+auto Tokenizer::scan() -> Token {
     skip_whitespace();
     start = current;
     const auto start_line = line;
@@ -240,6 +252,10 @@ auto Tokenizer::next() -> Token {
         if (peek_current() == '>') {
             advance();
             return make(TokenKind::Pipe, "|>", start_line, start_column);
+        }
+        if (peek_current() == '|') {
+            advance();
+            return make(TokenKind::BarBar, "||", start_line, start_column);
         }
         return make(TokenKind::Or, "|", start_line, start_column);
     default: {

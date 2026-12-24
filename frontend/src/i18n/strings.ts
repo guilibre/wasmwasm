@@ -25,6 +25,10 @@ export const STRINGS = {
     redraw: { en: 'redraw', pt: 'redesenhar' },
 
     bpm_label: { en: 'bpm', pt: 'bpm' },
+    bpm_set_by_score: {
+        en: "The score sets its own tempo with 'tempo'.",
+        pt: "O score define o próprio andamento com 'tempo'.",
+    },
     no_instruments_found: { en: 'no instruments found', pt: 'nenhum instrumento encontrado' },
 
     playing: { en: 'playing', pt: 'tocando' },
@@ -93,8 +97,8 @@ export const STRINGS = {
     },
     score_example_08_title: { en: 'Conditional loop', pt: 'Loop condicional' },
     score_example_08_desc: {
-        en: "'choose' combined with self-reference lets a loop stop instead of running forever.",
-        pt: "'choose' combinado com auto-referência permite que um loop pare em vez de rodar para sempre.",
+        en: "'if' combined with self-reference lets a loop stop instead of running forever.",
+        pt: "'if' combinado com auto-referência permite que um loop pare em vez de rodar para sempre.",
     },
     score_example_09_title: { en: 'Signal between voices', pt: 'Sinal entre vozes' },
     score_example_09_desc: {
@@ -131,12 +135,12 @@ export const STRINGS = {
         pt: "O operador 'skip' avança, pulando um número de notas/tempos antes de tocar.",
     },
     glossary_term_pipe: {
-        en: "The '|>' pipe operator passes a sequence into a transform like repeat/reverse/skip.",
-        pt: "O operador de pipe '|>' passa uma sequência para uma transformação como repeat/reverse/skip.",
+        en: "The '|>' pipe operator applies an operation like repeat, reverse or fit to everything before it.",
+        pt: "O operador de pipe '|>' aplica uma operação como repeat, reverse ou fit a tudo que vem antes dele.",
     },
     glossary_term_fork: {
-        en: "The '&' operator plays two or more voices in parallel (a 'fork').",
-        pt: "O operador '&' toca duas ou mais vozes em paralelo (um 'fork').",
+        en: "The '||' operator plays two or more voices in parallel.",
+        pt: "O operador '||' toca duas ou mais vozes em paralelo.",
     },
     glossary_term_legato: {
         en: "The '~' operator ties two notes together into one continuous sound (legato).",

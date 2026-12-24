@@ -14,7 +14,7 @@ const GLOSSARY_TERMS: GlossaryTerm[] = [
     { pattern: /\breverse\b/i, definition_key: 'glossary_term_reverse' },
     { pattern: /\bskip\b/i, definition_key: 'glossary_term_skip' },
     { pattern: /pipe operator|\|>/, definition_key: 'glossary_term_pipe' },
-    { pattern: /forks?\s*\(&\)|\bfork\b/i, definition_key: 'glossary_term_fork' },
+    { pattern: /\bparallel\b|\|\|/i, definition_key: 'glossary_term_fork' },
     { pattern: /'~'|legato/i, definition_key: 'glossary_term_legato' },
     { pattern: /\bsequence\b/i, definition_key: 'glossary_term_sequence' },
     { pattern: /\batomic\b/i, definition_key: 'glossary_term_atomic' },

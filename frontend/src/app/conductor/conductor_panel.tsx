@@ -8,6 +8,7 @@ import { score_scale_ambient_source, update_score_ambient } from '../editors/ts_
 import ConductorCallbackEditor, {
     instrument_callback_example,
 } from '../editors/conductor_callback_editor';
+import { wire_to_number } from '../../audio/rational';
 import { useT } from '../../i18n/lang_context';
 import './conductor_panel.scss';
 
@@ -37,6 +38,7 @@ export function ConductorPanel({
     const t = useT();
     const [patch_param_index, set_patch_param_index] = useState<ParamIndex>({});
     const [selected, set_selected] = useState<string | null>(null);
+    const [score_tempo, set_score_tempo] = useState<number | null>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -59,6 +61,7 @@ export function ConductorPanel({
         ScoreWasm.compile_score(score_source)
             .then((graph) => {
                 if (cancelled) return;
+                set_score_tempo(graph.tempo === undefined ? null : wire_to_number(graph.tempo));
                 return update_score_ambient(score_scale_ambient_source(graph.scales));
             })
             .catch(() => {
@@ -83,7 +86,9 @@ export function ConductorPanel({
                     type="number"
                     min={1}
                     className="app__conductor-bpm-input"
-                    value={orchestra.bpm}
+                    value={score_tempo ?? orchestra.bpm}
+                    disabled={score_tempo !== null}
+                    title={score_tempo === null ? undefined : t('bpm_set_by_score')}
                     onChange={(e) => on_bpm_change(Number(e.target.value))}
                 />
             </div>
