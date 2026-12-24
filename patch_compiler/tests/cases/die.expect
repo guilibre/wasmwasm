@@ -1,1 +1,2 @@
+CONTAINS: $test_module$main$kill_loop
 NOT_CONTAINS: unreachable

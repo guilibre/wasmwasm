@@ -1,0 +1,1 @@
+play (C r E)@{freq: freq * 2; instrument: "Lead"};

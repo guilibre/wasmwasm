@@ -1,0 +1,4 @@
+# a die in any module, even nested, keeps the kill loop of its own instrument
+CONTAINS: $a$main$kill_loop
+NOT_CONTAINS: $b$main$kill_loop
+NOT_CONTAINS: unreachable

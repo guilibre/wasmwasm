@@ -1,6 +1,13 @@
-import type { ExprNode, GraphNode, NodeKind, ScoreGraph, TransformEntry } from './conductor';
-import { eval_expr, eval_presence, SKIP } from './conductor';
-import { Rational, to_seconds, wire_to_number, type WireNumber } from './rational';
+import type { GraphNode, ScoreGraph } from './conductor';
+import { Rational, to_seconds, wire_to_number } from './rational';
+import {
+    active_tempo,
+    resolve_event,
+    ScoreWalker,
+    type ScoreParams,
+    type WalkState,
+    type WireParams,
+} from './score_walk';
 
 export interface TracedNote {
     start_seconds: number;
@@ -30,31 +37,10 @@ const MAX_EVENTS = 5000;
 const MAX_CYCLES = 200;
 const MAX_TOKEN_STEPS = 20000;
 
-type Direction = 'forward' | 'backward';
-
-function flip(direction: Direction): Direction {
-    return direction === 'forward' ? 'backward' : 'forward';
-}
-
-interface ActiveTransformFrame {
-    transforms: TransformEntry[];
-}
-
-interface RepeatFrame {
-    repeat_node_id: number;
-    body_entry_id: number;
-    body_exit_id: number;
-    remaining: number;
-}
-
 interface SimToken {
     node_id: number;
-    direction: Direction;
+    state: WalkState;
     time: Rational;
-    params: Record<string, number | string>;
-    transform_stack: ActiveTransformFrame[];
-    skip_remaining?: number;
-    repeat_stack: RepeatFrame[];
     is_root: boolean;
     cycle_index: number;
     own_visited: Set<number>;
@@ -76,47 +62,7 @@ function strip_cycle_index(e: TaggedEvent): TracedNote {
     };
 }
 
-function to_seconds_view(
-    params: Record<string, WireNumber | string>,
-    bpm: number,
-): Record<string, number | string> {
-    const result: Record<string, number | string> = {};
-    for (const [name, value] of Object.entries(params))
-        result[name] = typeof value === 'string' ? value : wire_to_number(value);
-    if (typeof result.dur === 'number')
-        result.dur = to_seconds(Rational.from_wire(result.dur), bpm);
-    return result;
-}
-
-function resolve_state(
-    node: GraphNode,
-    transform_stack: ActiveTransformFrame[],
-    bpm: number,
-): {
-    params: Record<string, number | string>;
-    dur_beats: Rational;
-    instrument?: string;
-} {
-    let params: Record<string, WireNumber | string> = node.params ?? {};
-    for (let i = transform_stack.length - 1; i >= 0; i--) {
-        const frame = transform_stack[i];
-        for (const t of frame.transforms) {
-            const value = eval_expr(t.expr, to_seconds_view(params, bpm));
-            if (value === SKIP) continue;
-            params = { ...params };
-            if (value === null) delete params[t.paramName];
-            else params[t.paramName] = value;
-        }
-    }
-    const dur_beats =
-        typeof params.dur === 'number' || (params.dur && typeof params.dur === 'object')
-            ? Rational.from_wire(params.dur)
-            : Rational.ZERO;
-    const instrument = typeof params.instrument === 'string' ? params.instrument : undefined;
-    return { params: to_seconds_view(params, bpm), dur_beats, instrument };
-}
-
-function resolve_freq(params: Record<string, number | string>, graph: ScoreGraph): number {
+function resolve_freq(params: ScoreParams, graph: ScoreGraph): number {
     if (typeof params.freq === 'number') return params.freq;
     if (
         typeof params.degree !== 'number' ||
@@ -141,9 +87,6 @@ export class ScoreTracer {
     private readonly bpm: number;
     private readonly start_node_id: number;
     private readonly stop_after_node_id: number | undefined;
-    private readonly nodes_by_id: Map<number, GraphNode>;
-    private readonly prev_of: Map<number, number[]>;
-    private readonly transform_push_of_pop: Map<number, number>;
 
     constructor(
         graph: ScoreGraph,
@@ -152,74 +95,16 @@ export class ScoreTracer {
         stop_after_node_id?: number,
     ) {
         this.graph = graph;
-        this.bpm = bpm;
+        this.bpm = graph.tempo === undefined ? bpm : wire_to_number(graph.tempo);
         this.start_node_id = start_node_id;
         this.stop_after_node_id = stop_after_node_id;
-        this.nodes_by_id = new Map(graph.nodes.map((n) => [n.id, n]));
-        this.prev_of = new Map();
-        for (const node of graph.nodes) {
-            for (const succ of node.next) {
-                const preds = this.prev_of.get(succ);
-                if (preds) preds.push(node.id);
-                else this.prev_of.set(succ, [node.id]);
-            }
-        }
-        this.transform_push_of_pop = new Map(
-            Object.entries(graph.transformPopOfPush).map(([push_id, pop_id]) => [
-                pop_id,
-                Number(push_id),
-            ]),
-        );
-    }
-
-    private succs_of(node: GraphNode, direction: Direction): number[] {
-        return direction === 'backward' ? (this.prev_of.get(node.id) ?? []) : node.next;
-    }
-
-    private effective_kind(node: GraphNode, direction: Direction): NodeKind {
-        if (direction === 'forward') return node.kind;
-        if (node.kind === 'fork') return 'join';
-        if (node.kind === 'join') return 'fork';
-        if (node.kind === 'transform_push') return 'transform_pop';
-        if (node.kind === 'transform_pop') return 'transform_push';
-        return node.kind;
-    }
-
-    private loop_repeat_if_body_exit(token: SimToken, node_id: number): number | null | undefined {
-        const frame = token.repeat_stack[token.repeat_stack.length - 1];
-        if (frame === undefined || frame.body_exit_id !== node_id) return undefined;
-        token.repeat_stack = token.repeat_stack.slice(0, -1);
-        if (frame.remaining > 0) {
-            token.repeat_stack = [
-                ...token.repeat_stack,
-                { ...frame, remaining: frame.remaining - 1 },
-            ];
-            return frame.body_entry_id;
-        }
-        const repeat_node = this.nodes_by_id.get(frame.repeat_node_id)!;
-        const repeat_succs = this.succs_of(repeat_node, token.direction);
-        if (repeat_succs.length > 0) return repeat_succs[0];
-        const outer_looped = this.loop_repeat_if_body_exit(token, frame.repeat_node_id);
-        return outer_looped === undefined ? null : outer_looped;
-    }
-
-    private advance_past_current_node(token: SimToken): boolean {
-        const looped = this.loop_repeat_if_body_exit(token, token.node_id);
-        if (looped !== undefined) {
-            if (looped === null) return false;
-            token.node_id = looped;
-            return true;
-        }
-        const node = this.nodes_by_id.get(token.node_id);
-        if (!node) return false;
-        const succs = this.succs_of(node, token.direction);
-        if (succs.length === 0) return false;
-        token.node_id = succs[0];
-        return true;
     }
 
     trace(): TraceResult {
+        const walker = new ScoreWalker(this.graph);
+        const score_tempo = Rational.from_wire(this.bpm);
         const events: TaggedEvent[] = [];
+        const signals = new Map<string, WireParams>();
         const join_arrivals = new Map<number, number>();
         const root_visited_in_cycle = new Set<number>();
         let current_cycle_index = 0;
@@ -228,225 +113,125 @@ export class ScoreTracer {
         let hit_cap = false;
         let reached_stop = false;
 
-        const spawn_from_fork = (parent: SimToken, branch_node_id: number): SimToken => ({
-            node_id: branch_node_id,
-            direction: parent.direction,
-            time: parent.time,
-            params: {},
-            transform_stack: parent.transform_stack,
-            skip_remaining: parent.skip_remaining,
-            repeat_stack: [...parent.repeat_stack],
-            is_root: false,
-            cycle_index: parent.cycle_index,
-            own_visited: new Set(),
-        });
+        const mark_visit = (token: SimToken, node_id: number): boolean => {
+            if (!token.is_root) {
+                if (token.own_visited.has(node_id)) return false;
+                token.own_visited.add(node_id);
+                return true;
+            }
+            if (root_visited_in_cycle.has(node_id)) {
+                cyclic = true;
+                current_cycle_index++;
+                root_visited_in_cycle.clear();
+                if (current_cycle_index >= MAX_CYCLES) {
+                    hit_cap = true;
+                    return false;
+                }
+            }
+            root_visited_in_cycle.add(node_id);
+            token.cycle_index = current_cycle_index;
+            return true;
+        };
 
-        const walk = (token: SimToken, initial_local_visited: Set<number>): SimToken[] => {
-            let local_visited = initial_local_visited;
-            for (;;) {
+        const enter_state = (token: SimToken, node: GraphNode): SimToken[] => {
+            if (!mark_visit(token, node.id)) return [];
+            const { score_params, dur_beats, instrument } = resolve_event(
+                node,
+                token.state,
+                signals,
+            );
+            const local_tempo = active_tempo(token.state, this.bpm);
+            const dur_seconds = to_seconds(dur_beats, local_tempo);
+            const score_beats = dur_beats.mul(score_tempo).div(Rational.from_wire(local_tempo));
+            const params = { ...score_params };
+            if (typeof params.dur === 'number') params.dur = dur_seconds;
+            events.push({
+                start_seconds: to_seconds(token.time, this.bpm),
+                dur_seconds,
+                start_beats: token.time,
+                dur_beats: score_beats,
+                freq: resolve_freq(params, this.graph),
+                instrument: instrument ?? undefined,
+                params,
+                cycle_index: token.cycle_index,
+            });
+            token.state.score_params = score_params;
+            token.node_id = node.id;
+            token.time = token.time.add(score_beats);
+
+            if (node.id === this.stop_after_node_id) {
+                reached_stop = true;
+                return [];
+            }
+            return [token];
+        };
+
+        const walk = (token: SimToken): SimToken[] => {
+            const { state } = token;
+            const visited = new Set<number>();
+            let body_stack = state.body_stack;
+            let node_id: number | null = token.node_id;
+            while (node_id !== null) {
                 if (events.length >= MAX_EVENTS) {
                     truncated = true;
                     hit_cap = true;
                     return [];
                 }
-                const node = this.nodes_by_id.get(token.node_id);
+                if (state.body_stack !== body_stack) {
+                    body_stack = state.body_stack;
+                    visited.clear();
+                }
+                if (visited.has(node_id)) return [];
+                visited.add(node_id);
+
+                const node = walker.nodes_by_id.get(node_id);
                 if (!node) return [];
-                const succs = this.succs_of(node, token.direction);
-                const kind = this.effective_kind(node, token.direction);
-
-                if (
-                    node.kind !== 'repeat' &&
-                    kind !== 'state' &&
-                    kind !== 'join' &&
-                    kind !== 'fork'
-                ) {
-                    const looped = this.loop_repeat_if_body_exit(token, token.node_id);
-                    if (looped !== undefined) {
-                        if (looped === null) return [];
-                        token.node_id = looped;
-                        local_visited = new Set();
-                        continue;
-                    }
-                }
-
-                if (node.kind === 'repeat') {
-                    const body_entry =
-                        token.direction === 'backward'
-                            ? node.repeatBodyExitId!
-                            : node.repeatBodyEntryId!;
-                    const body_exit =
-                        token.direction === 'backward'
-                            ? node.repeatBodyEntryId!
-                            : node.repeatBodyExitId!;
-                    token.repeat_stack = [
-                        ...token.repeat_stack,
-                        {
-                            repeat_node_id: node.id,
-                            body_entry_id: body_entry,
-                            body_exit_id: body_exit,
-                            remaining: node.repeatCount! - 1,
-                        },
-                    ];
-                    token.node_id = body_entry;
-                    local_visited = new Set();
-                    continue;
-                }
-
-                if (kind !== 'join') {
-                    if (local_visited.has(token.node_id)) return [];
-                    local_visited.add(token.node_id);
-                }
+                const kind = walker.effective_kind(node, state.direction);
 
                 if (kind === 'state') {
-                    if (token.skip_remaining !== undefined && token.skip_remaining > 0) {
-                        token.skip_remaining -= 1;
-                        if (succs.length === 0) return [];
-                        token.node_id = succs[0];
-                        continue;
-                    }
+                    if (state.skip_remaining === 0) return enter_state(token, node);
+                    state.skip_remaining -= 1;
+                    visited.clear();
+                    node_id = walker.next_after(node.id, state);
+                    continue;
+                }
 
-                    if (token.is_root) {
-                        if (root_visited_in_cycle.has(node.id)) {
-                            cyclic = true;
-                            current_cycle_index++;
-                            root_visited_in_cycle.clear();
-                            if (current_cycle_index >= MAX_CYCLES) {
-                                hit_cap = true;
-                                return [];
-                            }
-                        }
-                        root_visited_in_cycle.add(node.id);
-                        token.cycle_index = current_cycle_index;
-                    } else {
-                        if (token.own_visited.has(node.id)) return [];
-                        token.own_visited.add(node.id);
-                    }
-
-                    const { params, dur_beats, instrument } = resolve_state(
-                        node,
-                        token.transform_stack,
-                        this.bpm,
+                if (kind === 'fork')
+                    return walker.fork_states(node, state).flatMap((child) =>
+                        walk({
+                            ...child,
+                            time: token.time,
+                            is_root: false,
+                            cycle_index: token.cycle_index,
+                            own_visited: new Set(),
+                        }),
                     );
-                    const dur_seconds = to_seconds(dur_beats, this.bpm);
-                    events.push({
-                        start_seconds: to_seconds(token.time, this.bpm),
-                        dur_seconds,
-                        start_beats: token.time,
-                        dur_beats,
-                        freq: resolve_freq(params, this.graph),
-                        instrument,
-                        params,
-                        cycle_index: token.cycle_index,
-                    });
-                    token.params = params;
-                    token.node_id = node.id;
-                    token.time = token.time.add(dur_beats);
 
-                    if (
-                        this.stop_after_node_id !== undefined &&
-                        node.id === this.stop_after_node_id
-                    ) {
-                        reached_stop = true;
+                if (kind === 'join') {
+                    const arrived = (join_arrivals.get(node.id) ?? 0) + 1;
+                    if (arrived < walker.join_arity(node)) {
+                        join_arrivals.set(node.id, arrived);
                         return [];
                     }
-                    return [token];
-                }
-
-                if (node.kind === 'reverse') {
-                    token.node_id = node.reverseBodyExitId!;
-                    token.direction = flip(token.direction);
+                    join_arrivals.set(node.id, 0);
+                    node_id = walker.after_join(node, state);
                     continue;
                 }
 
-                if (kind === 'skip') {
-                    token.skip_remaining = (token.skip_remaining ?? 0) + node.skipCount!;
-                    if (succs.length === 0) return [];
-                    token.node_id = succs[0];
-                    continue;
-                }
-
-                if (kind === 'passthrough' || kind === 'legato') {
-                    if (succs.length === 0) return [];
-                    token.node_id = succs[0];
-                    continue;
-                }
-
-                if (kind === 'fork') {
-                    const resolved: SimToken[] = [];
-                    for (const branch_id of succs)
-                        resolved.push(
-                            ...walk(spawn_from_fork(token, branch_id), new Set(local_visited)),
-                        );
-                    return resolved;
-                }
-
-                if (kind === 'transform_push') {
-                    const push_node =
-                        token.direction === 'backward'
-                            ? this.nodes_by_id.get(this.transform_push_of_pop.get(node.id)!)!
-                            : node;
-                    token.transform_stack = [
-                        ...token.transform_stack,
-                        { transforms: push_node.transforms ?? [] },
-                    ];
-                    if (succs.length === 0) return [];
-                    token.node_id = succs[0];
-                    continue;
-                }
-
-                if (kind === 'transform_pop') {
-                    token.transform_stack = token.transform_stack.slice(0, -1);
-                    if (succs.length === 0) return [];
-                    token.node_id = succs[0];
-                    continue;
-                }
-
-                if (kind === 'branch') {
-                    const cond = node.cond as ExprNode;
-                    const truthy =
-                        cond.kind === 'ident'
-                            ? eval_presence(cond, token.params)
-                            : (eval_expr(cond, token.params) ?? 0) !== 0;
-                    token.node_id = succs[truthy ? 0 : 1];
-                    continue;
-                }
-
-                const arrived = (join_arrivals.get(node.id) ?? 0) + 1;
-                const arity =
-                    token.direction === 'backward' && node.kind === 'fork'
-                        ? node.next.length
-                        : (node.joinArity ?? 1);
-                if (arrived < arity) {
-                    join_arrivals.set(node.id, arrived);
-                    return [];
-                }
-                join_arrivals.set(node.id, 0);
-                const looped = this.loop_repeat_if_body_exit(token, token.node_id);
-                if (looped !== undefined) {
-                    if (looped === null) return [];
-                    token.node_id = looped;
-                    local_visited = new Set();
-                    continue;
-                }
-                if (succs.length === 0) return [];
-                token.node_id = succs[0];
+                if (kind === 'signal_emit') signals.set(node.signalId!, node.params ?? {});
+                node_id = walker.step(node, state);
             }
+            return [];
         };
 
-        const live: SimToken[] = walk(
-            {
-                node_id: this.start_node_id,
-                direction: 'forward',
-                time: Rational.ZERO,
-                params: {},
-                transform_stack: [],
-                repeat_stack: [],
-                is_root: true,
-                cycle_index: 0,
-                own_visited: new Set(),
-            },
-            new Set<number>(),
-        );
+        const live: SimToken[] = walk({
+            node_id: this.start_node_id,
+            state: walker.initial_state(0),
+            time: Rational.ZERO,
+            is_root: true,
+            cycle_index: 0,
+            own_visited: new Set(),
+        });
 
         let steps = 0;
         while (live.length > 0) {
@@ -460,8 +245,10 @@ export class ScoreTracer {
             const token = live[min_i];
             live.splice(min_i, 1);
 
-            if (!this.advance_past_current_node(token)) continue;
-            live.push(...walk(token, new Set()));
+            const next = walker.next_after(token.node_id, token.state);
+            if (next === null) continue;
+            token.node_id = next;
+            live.push(...walk(token));
         }
 
         if (!cyclic || reached_stop) {

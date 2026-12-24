@@ -1,0 +1,5 @@
+static x = 0
+
+IN[0] ? x = x + 1
+
+OUT[0] <- x

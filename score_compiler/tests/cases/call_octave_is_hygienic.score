@@ -1,0 +1,2 @@
+up(freq) = A'!freq;
+play up(2);

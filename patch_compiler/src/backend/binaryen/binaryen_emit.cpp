@@ -23,6 +23,15 @@ auto pfx(const IRModule &ir, const std::string &s) -> std::string {
 
 constexpr BinaryenIndex instance_base_local = 0;
 
+// Adding and subtracting this rounds away anything below ~1e-34, far under
+// audibility and far above the denormal range (~1e-308).
+constexpr double denormal_guard = 1e-18;
+
+// i32 local holding the raw result of the comparison that defines `result`.
+auto cmp_local_name(const std::string &result) -> std::string {
+    return "$cmp$" + result;
+}
+
 auto instance_base_get(BinaryenModuleRef mod) -> BinaryenExpressionRef {
     return BinaryenLocalGet(mod, instance_base_local, BinaryenTypeInt32());
 }
@@ -138,6 +147,20 @@ struct FnCtx {
             v);
     }
 
+    // Value for a store that persists across samples. Wasm has no flush-to-zero
+    // mode, so decaying feedback would otherwise get stuck on denormals, which
+    // are dozens of times slower to compute with.
+    auto get_state(const IRValue &v) -> BinaryenExpressionRef {
+        auto *val = get(v);
+        if (std::holds_alternative<IRLiteral>(v)) return val;
+        auto *biased = BinaryenBinary(
+            mod, BinaryenAddFloat64(), val,
+            BinaryenConst(mod, BinaryenLiteralFloat64(denormal_guard)));
+        return BinaryenBinary(
+            mod, BinaryenSubFloat64(), biased,
+            BinaryenConst(mod, BinaryenLiteralFloat64(denormal_guard)));
+    }
+
     auto set(const std::string &name, BinaryenExpressionRef val)
         -> BinaryenExpressionRef {
         if (!idx.contains(name))
@@ -228,8 +251,15 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                         }();
                         auto *cmp = BinaryenBinary(
                             ctx.mod, cmp_op, ctx.get(i.left), ctx.get(i.right));
+                        const auto cmp_var = cmp_local_name(i.result);
+                        ctx.ensure_raw_var(cmp_var, BinaryenTypeInt32());
+                        const auto cmp_idx = ctx.idx.at(cmp_var);
+                        stmts.push_back(
+                            BinaryenLocalSet(ctx.mod, cmp_idx, cmp));
                         auto *as_f64 = BinaryenUnary(
-                            ctx.mod, BinaryenConvertUInt32ToFloat64(), cmp);
+                            ctx.mod, BinaryenConvertUInt32ToFloat64(),
+                            BinaryenLocalGet(ctx.mod, cmp_idx,
+                                             BinaryenTypeInt32()));
                         stmts.push_back(ctx.set(i.result, as_f64));
                     } else {
                         stmts.push_back(ctx.set(
@@ -343,7 +373,7 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                         mod, 8, 0, 8,
                         BinaryenBinary(mod, BinaryenAddInt32(),
                                        ctx.resolve_mem(i.delay), ptr()),
-                        ctx.get(i.value), BinaryenTypeFloat64(), "0"));
+                        ctx.get_state(i.value), BinaryenTypeFloat64(), "0"));
                     auto tmp = [&]() -> BinaryenExpressionRef {
                         return BinaryenBinary(
                             mod, BinaryenAddInt32(), ptr(),
@@ -534,7 +564,7 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                         mod, 8, 0, 8,
                         BinaryenBinary(mod, BinaryenAddInt32(),
                                        ctx.resolve_mem(i.delay), write_addr),
-                        ctx.get(i.value), BinaryenTypeFloat64(), "0"));
+                        ctx.get_state(i.value), BinaryenTypeFloat64(), "0"));
                 }
                 if constexpr (std::is_same_v<T, IRGlobalRead>) {
                     auto *g = BinaryenGlobalGet(ctx.mod, i.name.c_str(),
@@ -563,6 +593,20 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                             static_cast<BinaryenIndex>(else_s.size()),
                             BinaryenTypeNone());
                     };
+
+                    // A comparison is exactly 0 or 1, so it needs neither the
+                    // random draw nor a second copy of the branches.
+                    if (const auto *cond =
+                            std::get_if<IRLocalRef>(&i.condition);
+                        cond != nullptr &&
+                        ctx.idx.contains(cmp_local_name(cond->name))) {
+                        auto *taken = BinaryenLocalGet(
+                            ctx.mod, ctx.idx.at(cmp_local_name(cond->name)),
+                            BinaryenTypeInt32());
+                        stmts.push_back(BinaryenIf(ctx.mod, taken, make_then(),
+                                                   make_else()));
+                        return;
+                    }
 
                     std::array<BinaryenExpressionRef, 2> args = {
                         BinaryenConst(ctx.mod, BinaryenLiteralFloat64(0.0)),
@@ -598,7 +642,7 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                     const auto off = ctx.layout->static_var_offset.at(i.name);
                     stmts.push_back(BinaryenStore(
                         ctx.mod, 8, 0, 8, field_addr(ctx.mod, off),
-                        ctx.get(i.value), BinaryenTypeFloat64(), "0"));
+                        ctx.get_state(i.value), BinaryenTypeFloat64(), "0"));
                 }
                 if constexpr (std::is_same_v<T, IRParamRead>) {
                     const auto off = ctx.layout->param_offset.at(i.name);
@@ -611,7 +655,7 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                     const auto off = ctx.layout->param_offset.at(i.name);
                     stmts.push_back(BinaryenStore(
                         ctx.mod, 8, 0, 8, field_addr(ctx.mod, off),
-                        ctx.get(i.value), BinaryenTypeFloat64(), "0"));
+                        ctx.get_state(i.value), BinaryenTypeFloat64(), "0"));
                 }
                 if constexpr (std::is_same_v<T, IRReturn>) {
                     if (i.value) {
@@ -648,7 +692,7 @@ auto emit_stmts(FnCtx &ctx, const std::vector<IRInstr> &body)
                             ctx.resolve_mem(i.ref.buffer),
                             BinaryenConst(ctx.mod, BinaryenLiteralInt32(
                                                        i.ref.byte_offset))),
-                        ctx.get(i.value), BinaryenTypeFloat64(), "0"));
+                        ctx.get_state(i.value), BinaryenTypeFloat64(), "0"));
                 }
                 if constexpr (std::is_same_v<T, IRDie>) {
                     auto slot_index_of = [&]() -> BinaryenExpressionRef {

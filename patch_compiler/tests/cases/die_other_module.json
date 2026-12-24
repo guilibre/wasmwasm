@@ -1,0 +1,28 @@
+{
+  "global": {
+    "modules": {},
+    "patch": {
+      "dac_l": "a_out_0",
+      "dac_r": "b_out_0"
+    }
+  },
+  "instruments": {
+    "a": {
+      "modules": {
+        "block_1": "OUT[0] <- 0.5\n",
+        "block_2": "static t = 0\nstop = {x. x > 1 ? die}\nt = t + 1/SAMPLE_RATE\nstop t\n"
+      },
+      "patch": {
+        "out_0": "block_1_out_0"
+      }
+    },
+    "b": {
+      "modules": {
+        "block_3": "OUT[0] <- 0.1\n"
+      },
+      "patch": {
+        "out_0": "block_3_out_0"
+      }
+    }
+  }
+}

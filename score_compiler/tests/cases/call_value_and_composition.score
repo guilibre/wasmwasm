@@ -1,0 +1,2 @@
+motif(x; d) = (x E)!d;
+play motif(C; 1/2) motif(D E; 1/4);

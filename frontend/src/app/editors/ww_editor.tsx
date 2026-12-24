@@ -117,7 +117,7 @@ function make_lint_source(get_module: () => LspModule, lang_ref: { current: Lang
             result.push({
                 from: range.from,
                 to: range.to,
-                severity: 'error',
+                severity: d.severity === 'warning' ? 'warning' : 'error',
                 message: d.msg,
                 renderMessage: () => render_diagnostic_message(d.msg, lang_ref.current),
             });

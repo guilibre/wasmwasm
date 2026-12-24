@@ -7,7 +7,10 @@ add_library(${PROJECT_NAME}_lib STATIC
     lsp/lsp.cpp
     parser/parser.cpp
     parser/tokenizer.cpp
+    resolve/duration.cpp
+    resolve/fold.cpp
     resolve/resolver.cpp
+    resolve/substitute.cpp
     resolve/optimize.cpp
 )
 

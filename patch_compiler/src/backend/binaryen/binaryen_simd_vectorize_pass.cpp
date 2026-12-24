@@ -362,7 +362,15 @@ void try_vectorize_block(BinaryenModuleRef mod, BinaryenFunctionRef fn,
 
         const auto cand_a = match_candidate_expr(stmt_a);
         const auto cand_b = match_candidate_expr(stmt_b);
+        // Splitting a lone vector load back into lanes gains nothing, and the
+        // wide load can miss store forwarding from earlier 8-byte stores. Load
+        // pairs are only worth merging as operands of a vector operation.
+        const auto is_plain_load_pair =
+            cand_a.value != nullptr && cand_b.value != nullptr &&
+            BinaryenExpressionGetId(cand_a.value) == BinaryenLoadId() &&
+            BinaryenExpressionGetId(cand_b.value) == BinaryenLoadId();
         if (cand_a.value != nullptr && cand_b.value != nullptr &&
+            !is_plain_load_pair &&
             BinaryenExpressionGetType(cand_a.value) == BinaryenTypeFloat64() &&
             BinaryenExpressionGetType(cand_b.value) == BinaryenTypeFloat64()) {
             std::vector<BinaryenExpressionRef> side_effects;

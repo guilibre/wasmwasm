@@ -9,6 +9,9 @@ function gcd(a: bigint, b: bigint): bigint {
     return a === 0n ? 1n : a;
 }
 
+const max_denominator = 1e9;
+const max_relative_error = 1e-13;
+
 export class Rational {
     static readonly ZERO = new Rational(0n, 1n);
 
@@ -32,8 +35,27 @@ export class Rational {
 
     static from_wire(value: WireNumber): Rational {
         return typeof value === 'number'
-            ? new Rational(BigInt(Math.round(value)), 1n)
+            ? Rational.from_number(value)
             : new Rational(BigInt(value.num), BigInt(value.den));
+    }
+
+    static from_number(value: number): Rational {
+        if (!Number.isFinite(value)) throw new Error(`not a finite number: ${value}`);
+        const magnitude = Math.abs(value);
+        let [previous_num, previous_den] = [1, 0];
+        let [num, den] = [Math.floor(magnitude), 1];
+        let rest = magnitude - num;
+        while (rest !== 0 && Math.abs(magnitude - num / den) > max_relative_error * magnitude) {
+            const inverse = 1 / rest;
+            const term = Math.floor(inverse);
+            const next_num = term * num + previous_num;
+            const next_den = term * den + previous_den;
+            if (next_den > max_denominator) break;
+            [previous_num, previous_den] = [num, den];
+            [num, den] = [next_num, next_den];
+            rest = inverse - term;
+        }
+        return new Rational(BigInt(value < 0 ? -num : num), BigInt(den));
     }
 
     static from_int(n: number): Rational {

@@ -1,0 +1,2 @@
+g = (C D)@{pass: 0} if pass < 1 then g@{pass: pass + 1} else r!1 end;
+play g E;

@@ -17,5 +17,11 @@
         "erasableSyntaxOnly": true,
         "types": ["audioworklet"]
     },
-    "include": ["src/audio/processor.worklet.ts", "src/audio/conductor.ts", "src/audio/rational.ts"]
+    "include": [
+        "src/audio/processor.worklet.ts",
+        "src/audio/conductor.ts",
+        "src/audio/random_stream.ts",
+        "src/audio/rational.ts",
+        "src/audio/score_walk.ts"
+    ]
 }

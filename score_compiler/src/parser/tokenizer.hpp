@@ -28,6 +28,7 @@ enum class TokenKind : uint8_t {
     Caret,
     At,
     Ampersand,
+    BarBar,
     Pipe,
     Bang,
     Question,
@@ -42,6 +43,10 @@ enum class TokenKind : uint8_t {
     KwReverse,
     KwRepeat,
     KwChoose,
+    KwIf,
+    KwThen,
+    KwElse,
+    KwEnd,
     KwEmit,
     KwListen,
     KwConst,
@@ -56,6 +61,7 @@ struct Token {
     std::string lexeme;
     size_t line;
     size_t column;
+    bool glued = false;
     [[nodiscard]] auto to_string() const -> std::string;
 };
 
@@ -78,6 +84,7 @@ class Tokenizer {
     auto scan_identifier() -> Token;
     auto scan_number() -> Token;
     auto scan_string() -> Token;
+    auto scan() -> Token;
 
   public:
     explicit Tokenizer(std::string_view source);

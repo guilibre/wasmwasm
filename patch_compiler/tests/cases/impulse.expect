@@ -1,0 +1,8 @@
+# a comparison used as a condition never draws a random number
+# (splitmix64 increment from wasmwasm_uniform)
+NOT_CONTAINS: 7046029254386353131
+# adjacent scalar loads are not merged just to be split again
+NOT_CONTAINS: v128.load
+# no module uses die
+NOT_CONTAINS: $main$kill_loop
+NOT_CONTAINS: unreachable

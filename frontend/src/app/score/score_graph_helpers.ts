@@ -21,6 +21,7 @@ export function expr_to_string(expr: ExprNode): string {
                 sub: '-',
                 mul: '*',
                 div: '/',
+                mod: '%',
                 pow: '^',
                 eq: '==',
                 neq: '!=',

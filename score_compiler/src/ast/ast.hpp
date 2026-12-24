@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -46,6 +48,7 @@ struct Expr {
     std::unique_ptr<Expr> rhs;
     std::vector<std::unique_ptr<Expr>> elements;
     std::string ident_name;
+    bool synthetic = false;
     std::unique_ptr<Expr> ternary_cond;
     std::unique_ptr<Expr> ternary_then;
     std::unique_ptr<Expr> ternary_else;
@@ -61,11 +64,19 @@ struct Param {
 
 struct Block {
     std::vector<Param> params;
+    bool is_rest = false;
     size_t line = 0;
     size_t column = 0;
 };
 
 struct CompExpr;
+
+struct Argument {
+    std::unique_ptr<Expr> value;
+    std::unique_ptr<CompExpr> comp;
+    size_t line = 0;
+    size_t column = 0;
+};
 
 struct Term {
     enum class Kind : uint8_t {
@@ -74,10 +85,12 @@ struct Term {
         AtomicJoin,
         Pipe,
         BlockLit,
-        Choose,
-        Emit
+        If,
+        Emit,
+        Call,
+        Arg
     } kind = Kind::VarRef;
-    enum class PipeOp : uint8_t { Reverse, Repeat, Listen, Skip };
+    enum class PipeOp : uint8_t { Reverse, Repeat, Listen, Skip, Fit, Tempo };
     std::string var_name;
     std::vector<std::unique_ptr<CompExpr>> branches;
     std::unique_ptr<CompExpr> lhs_expr;
@@ -88,6 +101,8 @@ struct Term {
     PipeOp pipe_op = PipeOp::Reverse;
     std::unique_ptr<Expr> pipe_expr;
     bool legato_after = false;
+    std::vector<Argument> args;
+    std::optional<size_t> caller_frame;
     size_t line = 0;
     size_t column = 0;
 };
@@ -103,6 +118,7 @@ struct VarDecl {
         CompDef,
         ScaleDef
     } kind = Kind::BlockDef;
+    std::vector<std::string> params;
     Block block;
     CompExpr comp;
     std::vector<std::unique_ptr<Expr>> scale;
@@ -119,7 +135,14 @@ struct PlayStmt {
 struct Program {
     std::vector<VarDecl> decls;
     std::vector<PlayStmt> plays;
+    std::unique_ptr<Expr> tempo;
+    std::optional<uint64_t> seed;
 };
+
+[[nodiscard]] auto clone_expr(const Expr &expr) -> std::unique_ptr<Expr>;
+auto collect_idents(const Expr &expr, std::set<std::string> &out) -> void;
+[[nodiscard]] auto expr_to_text(const Expr &expr) -> std::string;
+[[nodiscard]] auto comp_to_text(const CompExpr &comp) -> std::string;
 
 class ASTPrinter {
   public:

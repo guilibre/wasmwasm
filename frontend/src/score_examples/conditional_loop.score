@@ -1,5 +1,10 @@
 verse = (C E G C)@{instrument: "Lead"; count: 0}!1/2;
 outro = (C, C,)@{instrument: "Lead"; count: 0}!2;
-song = verse choose count < 3 (song@{count: count + 1}) outro;
+song = verse
+  if count < 3 then
+    song@{count: count + 1}
+  else
+    outro
+  end;
 
 play song;

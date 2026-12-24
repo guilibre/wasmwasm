@@ -40,6 +40,8 @@ auto node_kind_name(NodeKind kind) -> std::string {
         return "transform_pop";
     case NodeKind::Branch:
         return "branch";
+    case NodeKind::Merge:
+        return "merge";
     case NodeKind::SignalEmit:
         return "signal_emit";
     case NodeKind::Reverse:
@@ -110,6 +112,7 @@ void write_node(const GraphNode &node, std::string &out) {
             out += json_string(name) + ":" + param_value_to_json(value);
         }
         out += "}";
+        if (node.is_rest) out += ",\"rest\":true";
     }
     if (node.kind == NodeKind::Join)
         out += ",\"joinArity\":" + std::to_string(node.join_arity);
@@ -124,9 +127,17 @@ void write_node(const GraphNode &node, std::string &out) {
         out += "]";
         if (node.listen_channel)
             out += ",\"listenChannel\":" + json_string(*node.listen_channel);
+        if (node.tempo) out += ",\"tempo\":" + format_rational(*node.tempo);
     }
     if (node.kind == NodeKind::Branch)
         out += ",\"cond\":" + expr_to_json(*node.branch_cond);
+    if (node.kind == NodeKind::Merge) {
+        out += ",\"cond\":" + expr_to_json(*node.branch_cond);
+        out +=
+            ",\"mergeThenExitId\":" + std::to_string(node.merge_then_exit_id);
+        out +=
+            ",\"mergeElseExitId\":" + std::to_string(node.merge_else_exit_id);
+    }
     if (node.kind == NodeKind::Reverse) {
         out += ",\"reverseBodyEntryId\":" +
                std::to_string(node.reverse_body_entry_id);
@@ -166,7 +177,10 @@ void write_node(const GraphNode &node, std::string &out) {
 } // namespace
 
 auto graph_to_json(const ExpandedGraph &graph) -> std::string {
-    std::string out = R"({"version":1,"scales":[)";
+    std::string out = R"({"version":2,)";
+    if (graph.tempo) out += "\"tempo\":" + format_rational(*graph.tempo) + ",";
+    if (graph.seed) out += "\"seed\":" + std::to_string(*graph.seed) + ",";
+    out += "\"scales\":[";
     for (size_t i = 0; i < graph.scales.size(); ++i) {
         if (i != 0) out += ",";
         const auto &[name, values] = graph.scales[i];

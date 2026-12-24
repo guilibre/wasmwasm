@@ -71,6 +71,13 @@ npm install
 npm run dev   # http://localhost:5173
 ```
 
+To inspect the WebAssembly generated for a patch (exported from the UI) or a single `.ww` module:
+
+```bash
+node patch_compiler/tools/dump_wasm.mjs patch.json              # WAT to stdout
+node patch_compiler/tools/dump_wasm.mjs patch.json -o out.wasm  # raw binary
+```
+
 ## Project structure
 
 ```text
@@ -85,6 +92,7 @@ patch_compiler/         C++ instrument compiler
   math/           math intrinsics compiled separately
   app/            Emscripten bindings
   tests/          compiler test suite (ctest)
+  tools/          developer scripts
 score_compiler/    C++ score compiler
   src/
     parser/       tokenizer and parser
