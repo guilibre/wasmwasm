@@ -37,6 +37,11 @@ body,
             &:hover {
                 background: #37474f;
             }
+
+            &.app__record--active {
+                background: #5c2630;
+                border-color: #f07178;
+            }
         }
     }
 

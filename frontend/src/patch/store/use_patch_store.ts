@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { Node, NodeChange, EdgeChange, Connection } from '@xyflow/react';
+import { save_blob } from '../../app/download';
 import { scan_arity, scan_params } from './code_scanning';
 import { elk_layout } from './elk_auto_layout';
 import { reducer, load_initial } from './patch_reducer';
@@ -207,13 +208,9 @@ export function usePatchStore() {
             ],
             { type: 'application/json' },
         );
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'patch.json';
-        a.click();
-        URL.revokeObjectURL(url);
+        void save_blob(blob, 'patch.json', t('file_name_question'));
     }, [
+        t,
         state.orchestra,
         state.score_source,
         state.score_param_bindings,

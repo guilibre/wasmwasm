@@ -6,6 +6,21 @@ export interface StringEntry {
 export const STRINGS = {
     play: { en: 'Play', pt: 'Tocar' },
     stop: { en: 'Stop', pt: 'Parar' },
+    record: { en: '● Record', pt: '● Gravar' },
+    stop_recording: { en: '■ Finish recording', pt: '■ Finalizar gravação' },
+    record_hint: {
+        en: 'Records the music to a WAV file (starts playing if stopped)',
+        pt: 'Grava a música em um arquivo WAV (começa a tocar se estiver parada)',
+    },
+    stop_recording_hint: {
+        en: 'Finishes the recording and saves the file',
+        pt: 'Finaliza a gravação e salva o arquivo',
+    },
+    file_name_question: { en: 'File name:', pt: 'Nome do arquivo:' },
+    discard_recording: {
+        en: 'The recording was not saved. Discard it?',
+        pt: 'A gravação não foi salva. Descartar?',
+    },
     export_patch: { en: 'Export', pt: 'Exportar' },
     import_patch: { en: 'Import', pt: 'Importar' },
     click_to_rename: { en: 'Click to rename', pt: 'Clique para renomear' },

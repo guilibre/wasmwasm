@@ -8,6 +8,7 @@ import type {
 } from './conductor';
 
 const inv_sample_rate = 1 / sampleRate;
+const recording_chunk_frames = 4096;
 
 function build_scale_prelude(scales: ScoreGraph['scales']): string {
     const functions = scales
@@ -51,6 +52,10 @@ class WasmProcessor extends AudioWorkletProcessor {
     _available_time = 0;
     _report_window_ms = 500;
 
+    recording = false;
+    recording_chunk = new Int16Array(recording_chunk_frames * 2);
+    recording_frames = 0;
+
     constructor() {
         super();
 
@@ -58,6 +63,19 @@ class WasmProcessor extends AudioWorkletProcessor {
             if (event.data.type === 'stop') {
                 this.conductor?.destroy_all();
                 this.stopped = true;
+                return;
+            }
+
+            if (event.data.type === 'start-recording') {
+                this.recording = true;
+                this.recording_frames = 0;
+                return;
+            }
+
+            if (event.data.type === 'stop-recording') {
+                this.flush_recording();
+                this.recording = false;
+                this.port.postMessage({ type: 'recording-done' });
                 return;
             }
 
@@ -150,6 +168,25 @@ class WasmProcessor extends AudioWorkletProcessor {
         };
     }
 
+    flush_recording() {
+        if (this.recording_frames === 0) return;
+        const samples = this.recording_chunk.slice(0, this.recording_frames * 2);
+        this.port.postMessage({ type: 'recording-chunk', samples }, [samples.buffer]);
+        this.recording_frames = 0;
+    }
+
+    record(heap: Float32Array, num_samples: number) {
+        for (let i = 0; i < num_samples; i++) {
+            const offset = this.recording_frames * 2;
+            for (let ch = 0; ch < 2; ch++) {
+                const sample = Math.max(-1, Math.min(1, heap[ch * num_samples + i]));
+                this.recording_chunk[offset + ch] = Math.round(sample * 32767);
+            }
+            this.recording_frames++;
+            if (this.recording_frames === recording_chunk_frames) this.flush_recording();
+        }
+    }
+
     process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
         const process_start = Date.now();
 
@@ -187,6 +224,8 @@ class WasmProcessor extends AudioWorkletProcessor {
                 out_ch.set(heap.subarray(start, start + num_samples));
             }
         }
+
+        if (this.recording) this.record(heap, num_samples);
 
         this._busy_time += Date.now() - process_start;
         this._available_time += num_samples * inv_sample_rate * 1000;

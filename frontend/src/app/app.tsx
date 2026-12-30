@@ -8,6 +8,7 @@ import { InstrumentTabs } from './instrument_tabs/instrument_tabs';
 import { PatchEditor } from '../patch/patch_editor';
 import { usePatchStore } from '../patch/store/use_patch_store';
 import { useAudioEngine } from './hooks/use_audio_engine';
+import { save_recording, recording_filename } from './download';
 import { StatusBar } from './status_bar';
 import { useBlockModal } from './hooks/use_block_modal';
 import { useUndoRedoShortcuts } from './hooks/use_undo_redo_shortcuts';
@@ -56,13 +57,21 @@ export default function App() {
 
     useUndoRedoShortcuts(undo, redo);
 
-    const { analysers, is_playing, cpu_load, play, stop } = useAudioEngine(
-        orchestra,
-        score_source,
-        score_param_bindings,
-        global_callback_source,
-        set_error,
-    );
+    const { analysers, is_playing, is_recording, cpu_load, play, stop, record, finish_recording } =
+        useAudioEngine(
+            orchestra,
+            score_source,
+            score_param_bindings,
+            global_callback_source,
+            set_error,
+            (recording) =>
+                void save_recording(
+                    recording,
+                    recording_filename(),
+                    t('file_name_question'),
+                    t('discard_recording'),
+                ),
+        );
 
     const {
         name_draft,
@@ -86,6 +95,13 @@ export default function App() {
                 <LanguageToggle />
                 <button onClick={is_playing ? () => stop(0) : play}>
                     {is_playing ? t('stop') : t('play')}
+                </button>
+                <button
+                    className={is_recording ? 'app__record--active' : undefined}
+                    title={t(is_recording ? 'stop_recording_hint' : 'record_hint')}
+                    onClick={is_recording ? finish_recording : record}
+                >
+                    {is_recording ? t('stop_recording') : t('record')}
                 </button>
                 <button onClick={export_patch}>{t('export_patch')}</button>
                 <button onClick={() => import_ref.current?.click()}>{t('import_patch')}</button>

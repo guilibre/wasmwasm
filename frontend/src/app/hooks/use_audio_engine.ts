@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import ts from 'typescript';
 import workletUrl from '../../audio/processor.worklet.ts?worker&url';
+import { start_recording, type Recording } from '../../audio/recording';
 import WasmWasm from '../../audio/compiler';
 import ScoreWasm from '../../scorewasm/compiler';
 import { orchestra_to_json } from '../../patch/orchestra_to_json';
@@ -37,6 +38,7 @@ export function useAudioEngine(
     score_param_bindings: ScoreParamBindings,
     global_callback_source: string,
     set_error: (error: AppError | null) => void,
+    on_recorded: (recording: Blob) => void,
 ) {
     const audio_context_ref = useRef<AudioContext | null>(null);
     const merger_ref = useRef<GainNode | null>(null);
@@ -46,10 +48,27 @@ export function useAudioEngine(
     const analyser_l_ref = useRef<AnalyserNode | null>(null);
     const analyser_r_ref = useRef<AnalyserNode | null>(null);
     const play_inflight_ref = useRef<Promise<void> | null>(null);
+    const recording_ref = useRef<Recording | null>(null);
+    const [is_recording, set_is_recording] = useState(false);
     const [analysers, set_analysers] = useState<{ l: AnalyserNode; r: AnalyserNode } | null>(null);
     const [is_playing, set_is_playing] = useState(false);
     const node_loads_ref = useRef<Map<string, number>>(new Map());
     const [cpu_load, set_cpu_load] = useState(0);
+
+    const begin_recording = (node: AudioWorkletNode) => {
+        recording_ref.current = start_recording(node.port, node.context.sampleRate);
+        set_is_recording(true);
+    };
+
+    const finish_recording = async () => {
+        const recording = recording_ref.current;
+        if (!recording) return;
+        const blob = await recording.finish();
+        if (recording_ref.current !== recording) return;
+        recording_ref.current = null;
+        set_is_recording(false);
+        if (blob) on_recorded(blob);
+    };
 
     const attach_cpu_metrics = (node: AudioWorkletNode, node_id: string) => {
         const existing_onmessage = node.port.onmessage;
@@ -64,6 +83,8 @@ export function useAudioEngine(
             if (event.data.type === 'conductor-error') {
                 set_error({ message: String(event.data.message) });
                 set_is_playing(false);
+                if (global_node_ref.current === node) global_node_ref.current = null;
+                void finish_recording();
                 return;
             }
             if (existing_onmessage) {
@@ -88,7 +109,7 @@ export function useAudioEngine(
         global_node_ref.current?.port.postMessage({ type: 'set-bpm', bpm: orchestra.bpm });
     }, [orchestra.bpm]);
 
-    const play_impl = async () => {
+    const play_impl = async (with_recording: boolean) => {
         set_error(null);
 
         if (!audio_context_ref.current) {
@@ -165,6 +186,7 @@ export function useAudioEngine(
                     if (e.data.type === 'wasm-ready') resolve();
                 };
             });
+            if (with_recording) begin_recording(global_node);
             global_node.port.postMessage({
                 type: 'load-wasm',
                 module: compiled.bytes,
@@ -187,13 +209,22 @@ export function useAudioEngine(
         set_is_playing(true);
     };
 
-    const play = async () => {
+    const start_playback = async (with_recording: boolean) => {
         if (play_inflight_ref.current) return play_inflight_ref.current;
-        const run = play_impl().finally(() => {
+        const run = play_impl(with_recording).finally(() => {
             play_inflight_ref.current = null;
         });
         play_inflight_ref.current = run;
         return run;
+    };
+
+    const play = () => start_playback(false);
+
+    const record = async () => {
+        await play_inflight_ref.current;
+        if (recording_ref.current) return;
+        if (global_node_ref.current) begin_recording(global_node_ref.current);
+        else await start_playback(true);
     };
 
     const stop = async (dur: number = 1, time?: number) => {
@@ -201,6 +232,7 @@ export function useAudioEngine(
         const merger = merger_ref.current;
 
         if (global_node_ref.current) global_node_ref.current.port.postMessage({ type: 'stop' });
+        await finish_recording();
 
         if (context) {
             const start = time ?? context.currentTime;
@@ -233,8 +265,11 @@ export function useAudioEngine(
     return {
         analysers,
         is_playing,
+        is_recording,
         cpu_load,
         play,
         stop,
+        record,
+        finish_recording,
     };
 }
